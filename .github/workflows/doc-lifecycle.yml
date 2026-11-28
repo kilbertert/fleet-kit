@@ -1,0 +1,144 @@
+name: Reusable Doc Lifecycle (Doc-GC)
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "Execution mode: pr-check or autovacuum"
+        required: true
+        type: string
+      config_path:
+        description: "Path to doc-lifecycle.json inside the caller repository"
+        required: false
+        default: "docs/doc-lifecycle.json"
+        type: string
+      fleet_kit_ref:
+        description: "Git ref/tag of kilbertert/fleet-kit to run doc-gc from"
+        required: false
+        default: "v1"
+        type: string
+      issue_label:
+        description: "GitHub Issue label for rolling autovacuum ledger"
+        required: false
+        default: "doc-lifecycle"
+        type: string
+      issue_title:
+        description: "Title for rolling autovacuum ledger Issue"
+        required: false
+        default: "chore(docs): 文档 Autovacuum 周期体检台账（Doc-GC）"
+        type: string
+
+permissions: {}
+
+jobs:
+  pr-check:
+    name: PR doc check
+    if: inputs.mode == 'pr-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@bd01e18f51369d5a26f1651c3cb451d3417e3bba # v6.3.1
+        with:
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Run fleet-kit doc-gc check-pr
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          FLEET_KIT_REF: ${{ inputs.fleet_kit_ref }}
+        run: |
+          set -euo pipefail
+          out_file="/tmp/doc-lifecycle-pr.md"
+          set +e
+          uvx --from "git+https://github.com/kilbertert/fleet-kit.git@${FLEET_KIT_REF}#subdirectory=packages/doc-gc" \
+            doc-gc --config "$CONFIG_PATH" check-pr --base "$PR_BASE" --format markdown --fail-on-error > "$out_file"
+          status=$?
+          set -e
+          cat "$out_file"
+          cat "$out_file" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  autovacuum:
+    name: Weekly doc autovacuum
+    if: inputs.mode == 'autovacuum'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@bd01e18f51369d5a26f1651c3cb451d3417e3bba # v6.3.1
+        with:
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Run fleet-kit doc-gc audit
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          FLEET_KIT_REF: ${{ inputs.fleet_kit_ref }}
+        run: |
+          set -euo pipefail
+          uvx --from "git+https://github.com/kilbertert/fleet-kit.git@${FLEET_KIT_REF}#subdirectory=packages/doc-gc" \
+            doc-gc --config "$CONFIG_PATH" audit --format json > /tmp/doc-audit.json
+          uvx --from "git+https://github.com/kilbertert/fleet-kit.git@${FLEET_KIT_REF}#subdirectory=packages/doc-gc" \
+            doc-gc --config "$CONFIG_PATH" audit --format markdown > /tmp/doc-audit.md
+          cat /tmp/doc-audit.md
+          cat /tmp/doc-audit.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync rolling maintenance Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          AUDIT_JSON: /tmp/doc-audit.json
+          AUDIT_MD: /tmp/doc-audit.md
+          LABEL: ${{ inputs.issue_label }}
+          TITLE: ${{ inputs.issue_title }}
+        run: |
+          set -euo pipefail
+          MARKER_NEW="<!-- fleet-doc-lifecycle-ledger -->"
+          MARKER_LEGACY="<!-- aiops-doc-lifecycle-ledger -->"
+
+          has_findings=$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["has_actionable_findings"] else "false")' "$AUDIT_JSON")
+
+          existing_num=$(gh api "repos/${REPO}/issues?state=open&labels=${LABEL}&per_page=50" \
+            --jq "[.[] | select(((.body // \"\") | contains(\"${MARKER_NEW}\")) or ((.body // \"\") | contains(\"${MARKER_LEGACY}\")))][0].number // empty")
+
+          if [ "$has_findings" = "true" ]; then
+            gh label create "$LABEL" --color "5319e7" --description "文档自动减债周期体检台账（Doc-GC）" --repo "$REPO" 2>/dev/null || true
+            if [ -n "$existing_num" ]; then
+              gh api -X PATCH "repos/${REPO}/issues/${existing_num}" -F "body=@${AUDIT_MD}" --silent
+              echo "Updated rolling doc-lifecycle ledger issue #${existing_num}"
+            else
+              gh api -X POST "repos/${REPO}/issues" \
+                -f "title=${TITLE}" \
+                -F "body=@${AUDIT_MD}" \
+                -f "labels[]=${LABEL}" --silent
+              echo "Created rolling doc-lifecycle ledger issue"
+            fi
+          else
+            if [ -n "$existing_num" ]; then
+              gh api -X POST "repos/${REPO}/issues/${existing_num}/comments" \
+                -f "body=本轮文档 Autovacuum 体检全部清零，自动关闭此滚动台账。" --silent
+              gh api -X PATCH "repos/${REPO}/issues/${existing_num}" -f "state=closed" --silent
+              echo "Closed clean doc-lifecycle ledger issue #${existing_num}"
+            else
+              echo "Doc autovacuum audit is clean; no rolling issue to update."
+            fi
+          fi

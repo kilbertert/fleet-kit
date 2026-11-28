@@ -111,3 +111,18 @@ jobs:
           else
             echo "shellcheck not preinstalled; syntax check only"
           fi
+
+  doc-gc:
+    name: doc-gc package tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@bd01e18f51369d5a26f1651c3cb451d3417e3bba # v6.3.1
+        with:
+          enable-cache: false
+          python-version: "3.13"
+      - name: Run fleet-doc-gc unit tests
+        run: uv run --project packages/doc-gc pytest -q
+      - name: Smoke test doc-gc CLI entrypoint
+        run: uv run --project packages/doc-gc doc-gc --help >/dev/null

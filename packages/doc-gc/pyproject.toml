@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fleet-doc-gc"
+version = "1.0.0"
+description = "Deterministic cross-repository document lifecycle gate, staleness audit, and cold archive CLI (Doc-GC)."
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+doc-gc = "fleet_doc_gc.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fleet_doc_gc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

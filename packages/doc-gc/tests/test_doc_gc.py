@@ -106,6 +106,7 @@ def test_zero_llmdoc_zero_adr_dated_docs_degradation_and_in_repo_archive(tmp_pat
         "---\nhold: true\n---\n# Held Design\nMust stay.\n",
     )
     _write(repo / "docs/fresh-2026-11-20.md", "# Fresh\nNew.\n")
+    _write(repo / "archetypes/default.md", '---\ntitle: "{{ replace .Name "-" " " | title }}"\n---\n')
     _commit(repo, "init blog")
 
     # Use future date so commit date (today) is >= 90 days old

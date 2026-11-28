@@ -123,7 +123,10 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
         except ValueError:
             end_idx = -1
         if end_idx > 0:
-            loaded = yaml.safe_load("\n".join(lines[1:end_idx]))
+            try:
+                loaded = yaml.safe_load("\n".join(lines[1:end_idx]))
+            except yaml.YAMLError:
+                loaded = None
             if isinstance(loaded, dict):
                 fm = loaded
             body_lines = lines[end_idx + 1 :]
@@ -721,7 +724,9 @@ def audit_repo(
                 if indexed_adrs is not None and meta["status"] != "draft" and p.name not in indexed_adrs:
                     unindexed_active_adrs.append(rel)
 
-    # 2) Universal sunset & review-cycle scan across tracked markdown
+    # 2) Universal sunset & review-cycle scan across configured doc prefixes + root files
+    doc_scan_prefixes = tuple(policy["doc_scan_prefixes"])
+    doc_root_files = frozenset(policy["doc_root_files"])
     expired_docs: list[dict[str, Any]] = []
     stale_reviews: list[dict[str, Any]] = []
     for rel in tracked:
@@ -729,6 +734,7 @@ def audit_repo(
             not rel.endswith((".md", ".mdx"))
             or rel.startswith(".sandcastle/logs/")
             or _is_in_archive(rel, policy)
+            or (rel not in doc_root_files and not rel.startswith(doc_scan_prefixes))
         ):
             continue
         meta = parse_doc_metadata((root / rel).read_text(encoding="utf-8", errors="ignore"))

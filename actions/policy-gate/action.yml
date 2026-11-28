@@ -1,0 +1,40 @@
+name: "fleet-kit Policy & ADR Gate"
+description: "Deterministic ADR, config contract, and custom policy checks (preserves exact GitHub Ruleset status check name)."
+
+inputs:
+  base_sha:
+    description: "Base commit SHA/ref for PR diff checks (defaults to PR base SHA or push before SHA)"
+    required: false
+    default: ""
+  config_path:
+    description: "Relative path to .fleet-kit.json in the caller repository"
+    required: false
+    default: ".fleet-kit.json"
+  node_version:
+    description: "Node.js major version"
+    required: false
+    default: "22"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Run fleet-kit deterministic policy gate
+      shell: bash
+      env:
+        BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+        CONFIG_PATH: ${{ inputs.config_path }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+          node "${ACTION_PATH}/../../packages/policy-gate/policy-gate.mjs" \
+            --config "$CONFIG_PATH" --base "$BASE_SHA"
+        else
+          node "${ACTION_PATH}/../../packages/policy-gate/policy-gate.mjs" \
+            --config "$CONFIG_PATH" --all
+        fi

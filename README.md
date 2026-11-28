@@ -15,15 +15,15 @@
 | **Layer 2：跨仓确定性治理与交付套件** | **`kilbertert/fleet-kit`（本仓，PUBLIC）** | 跨仓零拷贝可复用治理：`Doc-GC`、`Policy & ADR Gate`、`Spec-Tree`、`Delivery & Repo Hygiene` |
 | **Layer 3：记忆与交互式 AI 研发面** | `Agent-Team-Memory`（PRIVATE）+ 官方 `agy` / `Codex` | 跨项目工程记忆、日常开发、评审、`/goal` / `/swarm` / `/schedule` |
 
-## 能力模块（按需 Opt-in）
+## 能力模块（按需 Opt-in，`@v1` 已发布）
 
 | 模块 | 分发形态 | 适用场景 | 状态 |
 | :--- | :--- | :--- | :--- |
-| **`Doc-GC`**（`packages/doc-gc`） | Python CLI（`uvx`）+ Reusable Workflow `doc-lifecycle.yml@v1` | 文档写入门禁、失鲜/幽灵引用检测、一键冷归档（支持本仓/外仓）、周期体检滚动台账 | Phase 1 建设中 |
-| **`Policy & ADR Gate`**（`packages/policy-gate`） | Node CLI + Composite Action `actions/policy-gate@v1` | ADR 门禁、仓库地图与自定义确定性检查；保持 GitHub Ruleset 检查名 `Workflow policy` 零中断 | Phase 2 建设中 |
-| **`Spec-Tree`** | Reusable Workflow `spec-tree.yml@v1` | 规格树锚点漂移校验 | Phase 2 建设中 |
-| **`Delivery & Repo Hygiene`** | Reusable Workflows `gitlab-mirror.yml@v1` / `cleanup-closed-pr-branch.yml@v1` / `sync-open-prs.yml@v1` | GitLab 镜像同步、关闭未合入 PR 分支安全清理、Open PR 状态汇总与受控同步 | Phase 2 建设中 |
+| **`Doc-GC`**（`packages/doc-gc`） | Python CLI（`uvx`）+ Reusable Workflows `doc-lifecycle-pr.yml@v1` / `doc-lifecycle-audit.yml@v1` | 文档写入门禁、失鲜/幽灵引用检测、一键冷归档（支持本仓/外仓）、周期体检滚动台账 | `@v1` 已上线 |
+| **`Policy & ADR Gate`**（`packages/policy-gate`） | Node CLI + Composite Action `actions/policy-gate@v1` | `.fleet-kit.json` 契约校验、ADR 门禁与自定义确定性检查；保持 GitHub Ruleset 检查名 `Workflow policy` 零中断 | `@v1` 已上线 |
+| **`Spec-Tree`** | Reusable Workflow `spec-tree.yml@v1` | 规格树锚点漂移校验 | `@v1` 已上线 |
+| **`Delivery & Repo Hygiene`** | Reusable Workflows `gitlab-mirror.yml@v1` / `cleanup-closed-pr-branch.yml@v1` / `sync-open-prs.yml@v1` | GitLab 镜像同步、关闭未合入 PR 分支安全清理、Open PR 状态汇总与受控同步 | `@v1` 已上线 |
 
 ## 历史版本归档
 
-原 `afk-bootstrap`（复制粘贴式 `.sandcastle/` 脚手架 + `upgrade-afk.sh`）的最终快照已封存于只读标签 **`legacy-afk-1.7.39`**。旧脚手架目录将在全舰队完成 Phase 2 薄壳迁移后统一移除，详见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0015](docs/adr/0015-fleet-kit-zero-copy-deterministic-governance.md)。
+原 `afk-bootstrap`（复制粘贴式 `.sandcastle/` 脚手架 + 266 KB `upgrade-afk.sh`）已正式退役并从 `main` 清除，完整历史快照永久封存于只读标签 **`legacy-afk-1.7.39`**。架构决策详见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0015](docs/adr/0015-fleet-kit-zero-copy-deterministic-governance.md)。

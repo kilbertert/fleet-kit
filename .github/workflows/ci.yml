@@ -128,3 +128,15 @@ jobs:
       - name: Smoke test doc-gc CLI entrypoint
         working-directory: packages/doc-gc
         run: uv run --frozen doc-gc --help >/dev/null
+
+  policy-gate:
+    name: policy-gate package tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+      - name: Run fleet-kit policy-gate tests
+        run: node --test packages/policy-gate/tests/*.test.mjs

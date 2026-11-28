@@ -1,0 +1,70 @@
+name: Reusable Sync Open PRs
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: "Explicit PR number to update with main (empty = report-only summary)"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      AGENT_PAT:
+        description: "Token able to trigger downstream CI when updating a PR branch"
+        required: false
+
+jobs:
+  sync:
+    name: sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Refuse to update without AGENT_PAT
+        if: inputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_PAT }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo 'AGENT_PAT is required; GITHUB_TOKEN cannot trigger downstream CI' >&2
+            exit 1
+          fi
+
+      - name: Update one delivery candidate
+        if: inputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_PAT }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'PR 编号必须是正整数' >&2; exit 1; }
+          fields=number,state,baseRefName,isDraft,mergeStateStatus,author,isCrossRepository,assignees,labels,headRefOid
+          current=$(gh pr view "$PR_NUMBER" --json "$fields")
+          # shellcheck disable=SC2016
+          eligible='.state == "OPEN" and .baseRefName == "main" and .isDraft == false
+            and .author.login == $owner and .isCrossRepository == false
+            and (.assignees | length == 0)
+            and all(.labels[]; .name != "agent:in-progress" and .name != "agent:update-branch" and .name != "agent:blocked")
+            and .mergeStateStatus == "BEHIND"'
+          if ! jq -e --arg owner "$REPOSITORY_OWNER" "$eligible" <<<"$current" >/dev/null; then
+            echo "#$PR_NUMBER 不满足同步条件；状态、占用或冲突需由原作者处理。" >&2
+            exit 1
+          fi
+          head=$(jq -r '.headRefOid' <<<"$current")
+          gh api --method PUT "repos/$GH_REPO/pulls/$PR_NUMBER/update-branch" -f expected_head_sha="$head"
+          echo "已请求将 main 合入 #$PR_NUMBER；保留历史，等待新提交的必需 CI。" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarise what is still blocked
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr list --base main --state open --limit 100 \
+            --json number,isDraft,mergeStateStatus \
+            --jq '.[] | select(.isDraft == false) | "#\(.number): \(.mergeStateStatus)"' \
+            >> "$GITHUB_STEP_SUMMARY"

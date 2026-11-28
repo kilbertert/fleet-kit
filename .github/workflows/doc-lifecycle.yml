@@ -28,8 +28,6 @@ on:
         default: "chore(docs): 文档 Autovacuum 周期体检台账（Doc-GC）"
         type: string
 
-permissions: {}
-
 jobs:
   pr-check:
     name: PR doc check

@@ -1,0 +1,90 @@
+name: Reusable Cleanup Closed PR Branch
+
+on:
+  workflow_call:
+    inputs:
+      head_ref:
+        description: "Closed PR head branch name"
+        required: true
+        type: string
+      head_sha:
+        description: "Closed PR head commit SHA"
+        required: true
+        type: string
+      default_branch:
+        description: "Repository default branch name"
+        required: false
+        default: "main"
+        type: string
+      trigger_gitlab_mirror:
+        description: "Dispatch gitlab-mirror.yml after deleting branch"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  delete-branch:
+    name: delete-branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Safely delete unmerged closed PR head branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch }}
+          HEAD_REF: ${{ inputs.head_ref }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          TRIGGER_MIRROR: ${{ inputs.trigger_gitlab_mirror }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HEAD_REF" ] || [ "$HEAD_REF" = "$DEFAULT_BRANCH" ]; then
+            echo "Refusing to delete empty or default branch: ${HEAD_REF:-<empty>}"
+            exit 0
+          fi
+          case "$HEAD_REF" in
+            main|master|release/*|standby/*)
+              echo "Refusing to delete protected branch: $HEAD_REF"
+              exit 0
+              ;;
+          esac
+
+          encoded_head=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${OWNER}:${HEAD_REF}")
+          encoded_ref=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$HEAD_REF")
+
+          open_count=$(gh api "repos/${REPO}/pulls?state=open&head=${encoded_head}" --jq 'length')
+          if [ "$open_count" != "0" ]; then
+            echo "Branch still has open PR(s) (${open_count}); skipping delete: $HEAD_REF"
+            exit 0
+          fi
+
+          if ! current_sha=$(gh api "repos/${REPO}/git/ref/heads/${encoded_ref}" --jq '.object.sha' 2>"/tmp/gh-ref-err.txt"); then
+            if grep -qE 'HTTP 404|Not Found' /tmp/gh-ref-err.txt; then
+              echo "Branch already absent on origin: $HEAD_REF"
+              exit 0
+            fi
+            cat /tmp/gh-ref-err.txt >&2
+            exit 1
+          fi
+
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
+            echo "Branch tip moved (${current_sha} != ${HEAD_SHA}); skipping delete: $HEAD_REF"
+            exit 0
+          fi
+
+          gh api -X DELETE "repos/${REPO}/git/refs/heads/${encoded_ref}"
+          echo "Deleted closed unmerged PR branch: $HEAD_REF"
+
+          if [ "$TRIGGER_MIRROR" = "true" ]; then
+            if ! gh api -X POST "repos/${REPO}/actions/workflows/gitlab-mirror.yml/dispatches" \
+              -f "ref=${DEFAULT_BRANCH}" --silent; then
+              echo "GitHub branch deleted, but GitLab mirror dispatch failed. Run the mirror workflow manually." >&2
+              exit 1
+            fi
+            echo "Requested GitLab mirror on $DEFAULT_BRANCH"
+          fi

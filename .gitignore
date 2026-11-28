@@ -13,3 +13,10 @@
 # what that path is; make the claim where it is true.
 templates/node_modules/
 templates/package-lock.json
+
+# Python packages
+.venv/
+**/.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/

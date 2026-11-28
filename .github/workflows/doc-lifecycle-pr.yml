@@ -1,0 +1,57 @@
+name: Reusable Doc Lifecycle PR Check (Doc-GC)
+
+on:
+  workflow_call:
+    inputs:
+      config_path:
+        description: "Path to doc-lifecycle.json inside the caller repository"
+        required: false
+        default: "docs/doc-lifecycle.json"
+        type: string
+      fleet_kit_ref:
+        description: "Git ref/tag of kilbertert/fleet-kit to run doc-gc from"
+        required: false
+        default: "v1"
+        type: string
+      base_sha:
+        description: "Optional explicit PR base commit SHA"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  pr-check:
+    name: PR doc check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@bd01e18f51369d5a26f1651c3cb451d3417e3bba # v6.3.1
+        with:
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Run fleet-kit doc-gc check-pr
+        env:
+          PR_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          FLEET_KIT_REF: ${{ inputs.fleet_kit_ref }}
+        run: |
+          set -euo pipefail
+          out_file="/tmp/doc-lifecycle-pr.md"
+          set +e
+          uvx --from "git+https://github.com/kilbertert/fleet-kit.git@${FLEET_KIT_REF}#subdirectory=packages/doc-gc" \
+            doc-gc --config "$CONFIG_PATH" check-pr --base "$PR_BASE" --format markdown --fail-on-error > "$out_file"
+          status=$?
+          set -e
+          cat "$out_file"
+          cat "$out_file" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

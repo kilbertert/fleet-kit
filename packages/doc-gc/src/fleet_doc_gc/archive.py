@@ -387,15 +387,26 @@ def apply_archive(
             readme_path.write_text(existing_readme.rstrip() + "\n" + addition, encoding="utf-8")
 
             subprocess.run(["git", "-C", str(arch), "add", "-A"], check=True)
-            subprocess.run(
+            commit_cmd = ["git", "-C", str(arch)]
+            has_name = subprocess.run(
+                ["git", "-C", str(arch), "config", "user.name"], capture_output=True, text=True
+            ).stdout.strip()
+            has_email = subprocess.run(
+                ["git", "-C", str(arch), "config", "user.email"], capture_output=True, text=True
+            ).stdout.strip()
+            if not has_name:
+                commit_cmd.extend(["-c", "user.name=fleet-doc-gc"])
+            if not has_email:
+                commit_cmd.extend(["-c", "user.email=doc-gc@fleet-kit.local"])
+            commit_cmd.extend(
                 [
-                    "git",
-                    "-C",
-                    str(arch),
                     "commit",
                     "-m",
                     f"chore(archive): {label} — {len(batch_records)} files from {root.name}@{source_sha[:8]}",
-                ],
+                ]
+            )
+            subprocess.run(
+                commit_cmd,
                 check=True,
                 capture_output=True,
                 text=True,

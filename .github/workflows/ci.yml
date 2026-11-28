@@ -123,6 +123,8 @@ jobs:
           enable-cache: false
           python-version: "3.13"
       - name: Run fleet-doc-gc unit tests
-        run: uv run --project packages/doc-gc pytest -q
+        working-directory: packages/doc-gc
+        run: uv run --frozen pytest -v
       - name: Smoke test doc-gc CLI entrypoint
-        run: uv run --project packages/doc-gc doc-gc --help >/dev/null
+        working-directory: packages/doc-gc
+        run: uv run --frozen doc-gc --help >/dev/null

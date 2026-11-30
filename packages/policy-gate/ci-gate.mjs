@@ -298,7 +298,6 @@ export function selectDocsTestFiles(repoRoot, config) {
 export function planCi({ repoRoot, config, base = "", head = "", pathsArg = undefined }) {
   const allShards = Array.from({ length: config.sharding.shards }, (_, i) => i + 1);
   const allRoutesTrue = Object.fromEntries(Object.keys(config.routes).map((k) => [k, true]));
-  const allRoutesFalse = Object.fromEntries(Object.keys(config.routes).map((k) => [k, false]));
 
   const fallbackFull = (reason, warning = "") => ({
     tier: "full",
@@ -332,19 +331,22 @@ export function planCi({ repoRoot, config, base = "", head = "", pathsArg = unde
       return fallbackFull("unresolvable_merge_base", "ci-gate: could not resolve merge-base (shallow checkout?); falling back to full tier");
     }
     const mergeBase = mergeBaseRaw.trim();
-    const diffRaw = runGit(repoRoot, ["diff", "--name-only", "--no-renames", mergeBase, cleanHead], {
+    const diffRaw = runGit(repoRoot, ["diff", "--name-only", "--no-renames", "-z", mergeBase, cleanHead, "--"], {
       allowFail: true,
     });
     if (diffRaw === null) {
       return fallbackFull("git_diff_failed", "ci-gate: git diff failed; falling back to full tier");
     }
-    changed = diffRaw
-      .split(/\r?\n/)
-      .map((s) => normalizePosix(s.trim()))
-      .filter(Boolean);
+    changed = diffRaw.split("\0").filter(Boolean);
     if (changed.length === 0) {
       return fallbackFull("empty_diff");
     }
+  }
+
+  const computedRoutes = {};
+  for (const [name, globs] of Object.entries(config.routes)) {
+    const regexes = globs.map(globToRegExp);
+    computedRoutes[name] = changed.some((file) => regexes.some((re) => re.test(file)));
   }
 
   const docsRegexes = config.docs_globs.map(globToRegExp);
@@ -369,17 +371,11 @@ export function planCi({ repoRoot, config, base = "", head = "", pathsArg = unde
       max_skipped: config.junit_gate.max_skipped,
       shards: [1],
       total_shards: 1,
-      routes: { ...allRoutesFalse },
+      routes: computedRoutes,
       changed,
       reason: "docs_only",
       warning: "",
     };
-  }
-
-  const computedRoutes = {};
-  for (const [name, globs] of Object.entries(config.routes)) {
-    const regexes = globs.map(globToRegExp);
-    computedRoutes[name] = changed.some((file) => regexes.some((re) => re.test(file)));
   }
 
   return {
@@ -454,56 +450,166 @@ export function partitionShards({ repoRoot, config, shardIndex, totalShards, tie
 }
 
 export function parseJunitXml(xmlText, label = "<memory>") {
-  const cleaned = String(xmlText)
-    .replace(/^\uFEFF/, "")
-    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "")
-    .replace(/<!--[\s\S]*?-->/g, "");
+  const src = String(xmlText).replace(/^\uFEFF/, "");
+  const len = src.length;
+  let pos = 0;
 
-  if (!/<testsuites?\b/.test(cleaned)) {
-    throw new Error(`${label}: missing <testsuite> or <testsuites> root element`);
-  }
-
-  // Detect obvious truncation / unclosed testsuite tags.
-  const openSuiteCount = (cleaned.match(/<testsuite\b[^>]*?(?<!\/)>/g) ?? []).length;
-  const closeSuiteCount = (cleaned.match(/<\/testsuite>/g) ?? []).length;
-  if (openSuiteCount !== closeSuiteCount) {
-    throw new Error(`${label}: malformed XML (mismatched <testsuite> tags: open=${openSuiteCount}, close=${closeSuiteCount})`);
-  }
-
-  const rawCaseStarts = (cleaned.match(/<testcase\b/g) ?? []).length;
-  const caseRe = /<testcase\b[^>]*?(?:\/>|>([\s\S]*?)<\/testcase>)/g;
-  let matchedCases = 0;
+  const stack = [];
+  let rootName = "";
+  let rootClosed = false;
+  let total = 0;
   let passed = 0;
   let skipped = 0;
   let failed = 0;
+  let activeCase = null;
 
-  let m;
-  while ((m = caseRe.exec(cleaned)) !== null) {
-    matchedCases += 1;
-    const inner = m[1];
-    if (inner === undefined) {
-      passed += 1;
-    } else if (/<(?:failure|error)\b/.test(inner)) {
-      failed += 1;
-    } else if (/<skipped\b/.test(inner)) {
-      skipped += 1;
-    } else {
-      passed += 1;
+  const findTagEnd = (startIdx) => {
+    let quote = "";
+    for (let i = startIdx; i < len; i += 1) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  while (pos < len) {
+    const lt = src.indexOf("<", pos);
+    if (lt === -1) {
+      if (rootClosed && src.slice(pos).trim() !== "") {
+        throw new Error(`${label}: unexpected trailing content after root element`);
+      }
+      break;
+    }
+
+    if (rootClosed && src.slice(pos, lt).trim() !== "") {
+      throw new Error(`${label}: unexpected trailing text after root element`);
+    }
+
+    if (src.startsWith("<!--", lt)) {
+      const end = src.indexOf("-->", lt + 4);
+      if (end === -1) throw new Error(`${label}: malformed XML (unclosed comment)`);
+      pos = end + 3;
+      continue;
+    }
+    if (src.startsWith("<![CDATA[", lt)) {
+      if (stack.length === 0) throw new Error(`${label}: malformed XML (CDATA outside root element)`);
+      const end = src.indexOf("]]>", lt + 9);
+      if (end === -1) throw new Error(`${label}: malformed XML (unclosed CDATA)`);
+      pos = end + 3;
+      continue;
+    }
+    if (src.startsWith("<?", lt)) {
+      const end = src.indexOf("?>", lt + 2);
+      if (end === -1) throw new Error(`${label}: malformed XML (unclosed processing instruction)`);
+      pos = end + 2;
+      continue;
+    }
+    if (src.startsWith("<!", lt)) {
+      const end = findTagEnd(lt + 2);
+      if (end === -1) throw new Error(`${label}: malformed XML (unclosed declaration)`);
+      pos = end + 1;
+      continue;
+    }
+
+    const gt = findTagEnd(lt + 1);
+    if (gt === -1) {
+      throw new Error(`${label}: malformed XML (unclosed tag starting at offset ${lt})`);
+    }
+    const rawInside = src.slice(lt + 1, gt).trim();
+    pos = gt + 1;
+
+    if (!rawInside) {
+      throw new Error(`${label}: malformed XML (empty tag <>)`);
+    }
+
+    if (rawInside.startsWith("/")) {
+      const closeName = rawInside.slice(1).trim();
+      if (!/^[A-Za-z_][\w:.-]*$/.test(closeName)) {
+        throw new Error(`${label}: malformed XML (invalid closing tag </${closeName}>)`);
+      }
+      if (stack.length === 0 || stack[stack.length - 1] !== closeName) {
+        const expected = stack.length ? `</${stack[stack.length - 1]}>` : "EOF";
+        throw new Error(`${label}: malformed XML (unexpected </${closeName}>, expected ${expected})`);
+      }
+      stack.pop();
+      if (closeName === "testcase" && activeCase) {
+        total += 1;
+        if (activeCase.failed) failed += 1;
+        else if (activeCase.skipped) skipped += 1;
+        else passed += 1;
+        activeCase = null;
+      }
+      if (stack.length === 0) {
+        rootClosed = true;
+      }
+      continue;
+    }
+
+    if (rootClosed) {
+      throw new Error(`${label}: malformed XML (multiple root elements)`);
+    }
+
+    const selfClosing = rawInside.endsWith("/");
+    const header = selfClosing ? rawInside.slice(0, -1).trim() : rawInside;
+    const nameMatch = /^([A-Za-z_][\w:.-]*)(?:\s|$)/.exec(header);
+    if (!nameMatch) {
+      throw new Error(`${label}: malformed XML (invalid opening tag <${header.slice(0, 32)}>)`);
+    }
+    const tagName = nameMatch[1];
+
+    if (!rootName) {
+      if (tagName !== "testsuite" && tagName !== "testsuites") {
+        throw new Error(`${label}: missing <testsuite> or <testsuites> root element (got <${tagName}>)`);
+      }
+      rootName = tagName;
+    }
+
+    if (tagName === "testcase") {
+      if (activeCase) {
+        throw new Error(`${label}: malformed XML (nested <testcase> inside <testcase>)`);
+      }
+      if (selfClosing) {
+        total += 1;
+        passed += 1;
+      } else {
+        activeCase = { failed: false, skipped: false };
+      }
+    } else if (activeCase && stack[stack.length - 1] === "testcase") {
+      if (tagName === "failure" || tagName === "error") {
+        activeCase.failed = true;
+      } else if (tagName === "skipped") {
+        activeCase.skipped = true;
+      }
+    }
+
+    if (!selfClosing) {
+      stack.push(tagName);
+    } else if (stack.length === 0) {
+      rootClosed = true;
     }
   }
 
-  if (matchedCases !== rawCaseStarts) {
-    throw new Error(`${label}: malformed XML (unclosed <testcase> element: starts=${rawCaseStarts}, matched=${matchedCases})`);
+  if (!rootName) {
+    throw new Error(`${label}: missing <testsuite> or <testsuites> root element`);
+  }
+  if (stack.length > 0) {
+    throw new Error(`${label}: malformed XML (unclosed <${stack[stack.length - 1]}> element)`);
   }
 
-  return { label, total: matchedCases, passed, skipped, failed };
+  return { label, total, passed, skipped, failed };
 }
 
 function collectXmlFiles(paths) {
   const found = new Set();
+  const missingPaths = [];
 
   function walk(absPath) {
-    if (!existsSync(absPath)) return;
     const st = statSync(absPath);
     if (st.isFile()) {
       if (absPath.endsWith(".xml")) found.add(absPath);
@@ -517,13 +623,18 @@ function collectXmlFiles(paths) {
   }
 
   for (const p of paths) {
-    walk(resolve(p));
+    const absPath = resolve(p);
+    if (!existsSync(absPath)) {
+      missingPaths.push(p);
+      continue;
+    }
+    walk(absPath);
   }
-  return [...found].sort();
+  return { xmlFiles: [...found].sort(), missingPaths };
 }
 
 export function verifyJunitReports({ paths, tier, floor, maxSkipped, upstreamOk = true, summaryPath = "" }) {
-  const xmlFiles = collectXmlFiles(paths);
+  const { xmlFiles, missingPaths } = collectXmlFiles(paths);
   const perFile = [];
   const parseErrors = [];
 
@@ -549,6 +660,9 @@ export function verifyJunitReports({ paths, tier, floor, maxSkipped, upstreamOk 
   const reasons = [];
   if (!upstreamOk) {
     reasons.push("upstream CI job failed (upstream_ok=false)");
+  }
+  for (const missing of missingPaths) {
+    reasons.push(`missing report path: ${missing}`);
   }
   if (xmlFiles.length === 0) {
     reasons.push("no JUnit XML report files found");
@@ -673,7 +787,7 @@ function runCli(argv) {
         pathsArg,
       });
       if (plan.warning) {
-        console.log(`::warning::${plan.warning}`);
+        console.error(`::warning::${plan.warning}`);
       }
       const ghOut = getFlag("--github-output");
       if (ghOut) {
@@ -743,9 +857,20 @@ function runCli(argv) {
       const tier = getFlag("--tier") ?? "full";
       const floorFlag = getFlag("--floor");
       const maxSkipFlag = getFlag("--max-skipped");
+      const parseNonNegativeIntOverride = (raw, flagName) => {
+        const trimmed = String(raw).trim();
+        if (!/^\d+$/.test(trimmed)) {
+          throw new Error(`${flagName} must be a non-negative integer (got ${JSON.stringify(raw)})`);
+        }
+        const value = Number(trimmed);
+        if (!Number.isSafeInteger(value)) {
+          throw new Error(`${flagName} exceeds safe integer range (got ${JSON.stringify(raw)})`);
+        }
+        return value;
+      };
       const floor =
         floorFlag !== undefined && floorFlag !== ""
-          ? Number.parseInt(floorFlag, 10)
+          ? parseNonNegativeIntOverride(floorFlag, "--floor")
           : cfg
             ? tier === "docs"
               ? cfg.junit_gate.docs_floor
@@ -753,7 +878,7 @@ function runCli(argv) {
             : 0;
       const maxSkipped =
         maxSkipFlag !== undefined && maxSkipFlag !== ""
-          ? Number.parseInt(maxSkipFlag, 10)
+          ? parseNonNegativeIntOverride(maxSkipFlag, "--max-skipped")
           : cfg
             ? cfg.junit_gate.max_skipped
             : 10;

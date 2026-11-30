@@ -1,5 +1,5 @@
 name: "fleet-kit CI Tier & Route Planner"
-description: "Deterministic three-dot merge-base tiering, route activation, and shard matrix planner (fail-closed)."
+description: "Deterministic three-dot merge-base tiering, route activation, and shard matrix planner (fail-closed; caller must checkout with fetch-depth: 0 to resolve merge-base)."
 
 inputs:
   config_path:

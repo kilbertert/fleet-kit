@@ -206,7 +206,7 @@ test("plan fails closed on missing refs, empty diff, or zero docs test matches",
     assert.equal(plan.tier, "full");
     assert.deepEqual(plan.routes, { docker: false, console: true });
 
-    // Zero docs test selection -> escalate to full tier fail-closed!
+    // Zero docs test selection -> escalate to full tier fail-closed, with pure JSON on stdout!
     writeFileSync(join(dir, "tests", "test_docs_guard.py"), "# no doc literal\n");
     res = spawnSync(
       process.execPath,
@@ -214,12 +214,53 @@ test("plan fails closed on missing refs, empty diff, or zero docs test matches",
       { encoding: "utf8" },
     );
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /::warning::/);
-    const jsonStart = res.stdout.indexOf("{");
-    plan = JSON.parse(res.stdout.slice(jsonStart));
+    assert.match(res.stderr, /::warning::/);
+    plan = JSON.parse(res.stdout);
     assert.equal(plan.tier, "full");
     assert.equal(plan.reason, "empty_docs_test_selection");
     assert.equal(plan.floor, 100);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plan evaluates routes on docs PRs and handles quoted git filenames via -z", () => {
+  const cfg = defaultCiGateConfig();
+  cfg.ci_gate.routes.docs_build = ["docs/**"];
+  const dir = makeRepo(cfg);
+  try {
+    // Docs-only PR still activates a route matching docs/**.
+    let res = spawnSync(
+      process.execPath,
+      [CI_GATE, "--repo", dir, "--plan", "--paths", "docs/guide.md", "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    let plan = JSON.parse(res.stdout);
+    assert.equal(plan.tier, "docs");
+    assert.equal(plan.routes.docs_build, true);
+    assert.equal(plan.routes.docker, false);
+
+    // Git filename containing literal double quotes must still match services/console/**.
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    git(dir, ["checkout", "-b", "feat/quoted-path"]);
+    mkdirSync(join(dir, "services", "console"), { recursive: true });
+    const quotedFile = 'services/console/what-"new".ts';
+    writeFileSync(join(dir, quotedFile), "export const x = 1;\n");
+    git(dir, ["add", quotedFile]);
+    git(dir, ["commit", "-m", "feat: quoted filename"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+
+    res = spawnSync(
+      process.execPath,
+      [CI_GATE, "--repo", dir, "--plan", "--base", base, "--head", head, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    plan = JSON.parse(res.stdout);
+    assert.equal(plan.tier, "full");
+    assert.equal(plan.routes.console, true);
+    assert.ok(plan.changed.includes(quotedFile));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -355,9 +396,58 @@ test("verify-junit aggregates multi-shard reports and fails closed on floor, ski
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /failed=1/);
 
-    // Malformed XML fails closed.
+    // Malformed / truncated XML fails closed; quoted '>' in attributes parses cleanly.
     assert.throws(() => parseJunitXml("not xml", "bad.xml"), /missing <testsuite/);
-    assert.throws(() => parseJunitXml("<testsuite><testcase name='x'></testsuite>", "trunc.xml"), /unclosed <testcase/);
+    assert.throws(() => parseJunitXml("<testsuite><testcase name='x'></testsuite>", "trunc.xml"), /unexpected <\/testsuite>/);
+    assert.throws(
+      () => parseJunitXml('<testsuites><testsuite><testcase name="ok"/></testsuite>', "unclosed-wrapper.xml"),
+      /unclosed <testsuites>/,
+    );
+    assert.throws(
+      () => parseJunitXml('<testsuite><testcase name="a"><failure></testcase></failure></testsuite>', "nested.xml"),
+      /unexpected <\/testcase>/,
+    );
+    const quotedGt = parseJunitXml(
+      '<testsuites><testsuite><testcase name="a > b"/><testcase name="c > d"><skipped/></testcase></testsuite></testsuites>',
+      "quoted.xml",
+    );
+    assert.deepEqual(quotedGt, { label: "quoted.xml", total: 2, passed: 1, skipped: 1, failed: 0 });
+
+    // Missing explicitly named report path fails closed even when sibling report passes.
+    res = spawnSync(
+      process.execPath,
+      [
+        CI_GATE,
+        "--verify-junit",
+        "--tier",
+        "full",
+        "--floor",
+        "1",
+        "--max-skipped",
+        "5",
+        join(reports, "pytest-shard-1.xml"),
+        join(reports, "does-not-exist.xml"),
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /missing report path: .*does-not-exist\.xml/);
+
+    // Malformed threshold overrides ("5,700", "ten", "-1") must fail closed.
+    for (const badOverride of [
+      ["--floor", "5,700"],
+      ["--floor", "ten"],
+      ["--max-skipped", "-1"],
+      ["--max-skipped", "ten"],
+    ]) {
+      res = spawnSync(
+        process.execPath,
+        [CI_GATE, "--verify-junit", "--tier", "full", ...badOverride, join(reports, "pytest-shard-1.xml")],
+        { encoding: "utf8" },
+      );
+      assert.notEqual(res.status, 0, `expected failure for ${badOverride.join(" ")}`);
+      assert.match(res.stderr, /non-negative integer/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

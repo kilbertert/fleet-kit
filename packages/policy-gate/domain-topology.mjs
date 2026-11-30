@@ -310,7 +310,31 @@ function listWorkingTreeChanges() {
   return [...paths];
 }
 
-function collectChangedFiles() {
+function defaultBaseCandidates() {
+  const seen = new Set();
+  const list = [];
+  const add = (ref) => {
+    const trimmed = (ref || "").trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      list.push(trimmed);
+    }
+  };
+  const originHead = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { allowFail: true });
+  add(originHead);
+  const policyDefault = git(["config", "--local", "--get", "serverPolicy.defaultBranch"], { allowFail: true });
+  if (policyDefault && policyDefault.trim()) {
+    add(`origin/${policyDefault.trim()}`);
+    add(policyDefault.trim());
+  }
+  add("origin/main");
+  add("main");
+  add("origin/master");
+  add("master");
+  return list;
+}
+
+function collectChangedFiles({ requireBase = false } = {}) {
   const explicitPaths = getFlag("--paths");
   if (explicitPaths !== undefined) {
     return explicitPaths
@@ -334,11 +358,11 @@ function collectChangedFiles() {
       console.error(`domain-topology: cannot resolve merge-base for --base ${JSON.stringify(explicitBase)}`);
       process.exit(1);
     }
-    const diffOut = git(["diff", "--name-only", "-z", `${mergeBase.trim()}..HEAD`]);
+    const diffOut = git(["diff", "--no-renames", "--name-only", "-z", `${mergeBase.trim()}..HEAD`]);
     for (const p of diffOut.split("\0").filter(Boolean)) changed.add(p);
   } else {
     let mergeBase = null;
-    for (const candidate of ["origin/main", "main"]) {
+    for (const candidate of defaultBaseCandidates()) {
       const mb = git(["merge-base", candidate, "HEAD"], { allowFail: true });
       if (mb !== null) {
         mergeBase = mb.trim();
@@ -346,8 +370,13 @@ function collectChangedFiles() {
       }
     }
     if (mergeBase) {
-      const diffOut = git(["diff", "--name-only", "-z", `${mergeBase}..HEAD`]);
+      const diffOut = git(["diff", "--no-renames", "--name-only", "-z", `${mergeBase}..HEAD`]);
       for (const p of diffOut.split("\0").filter(Boolean)) changed.add(p);
+    } else if (requireBase) {
+      console.error(
+        "domain-topology: cannot resolve default branch merge-base for --enforce; pass --base <ref> explicitly",
+      );
+      process.exit(1);
     }
   }
 
@@ -465,6 +494,7 @@ if (MODE_CLASSIFY) {
     touched_domains: touchedDomains,
     counts: Object.fromEntries(touchedDomains.map((id) => [id, byDomain.get(id).length])),
     touched_kernel: touchedKernel,
+    kernel_contract_advisory: touchedKernel && dispatchMode === "single-session",
     touched_serial: touchedSerial,
     unmapped,
     overlaps,
@@ -481,6 +511,11 @@ if (MODE_CLASSIFY) {
     console.log(
       `domain-topology: classify (${changed.length} file(s)) -> domains=[${domainSummary}] kernel=${touchedKernel} serial=${touchedSerial.length} dispatch=${dispatchMode}`,
     );
+    if (result.kernel_contract_advisory) {
+      console.log(
+        "  advisory: kernel domain touched; if downstream contracts/schemas change, merge this PR first as Wave 0 before parallel waves",
+      );
+    }
     if (touchedSerial.length > 0) {
       console.log(`  serial hotspots touched: ${touchedSerial.join(", ")}`);
     }
@@ -515,7 +550,7 @@ if (MODE_ENFORCE) {
   }
   const allowSet = new Set(allowIds);
   const allowSerial = hasFlag("--allow-serial");
-  const changed = collectChangedFiles();
+  const changed = collectChangedFiles({ requireBase: true });
 
   const violations = [];
   for (const f of changed) {

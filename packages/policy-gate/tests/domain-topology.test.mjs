@@ -270,3 +270,82 @@ test("policy-gate integrates domain_topology opt-in check and fails closed on or
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("domain-topology --enforce rejects committed cross-domain renames on a clean worktree", () => {
+  const dir = makeTopologyRepo();
+  try {
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    git(dir, ["mv", "src/core/runtime.py", "src/operator/runtime.py"]);
+    git(dir, ["commit", "-m", "refactor: move kernel file into operator"]);
+
+    const res = spawnSync(
+      process.execPath,
+      [TOPOLOGY, "--repo", dir, "--enforce", "--base", base, "--allow", "S1b"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /out-of-scope write: src\/core\/runtime\.py belongs to \[L0\]/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("domain-topology --enforce fails closed when no default branch ref exists and --base is omitted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-domain-trunk-"));
+  try {
+    git(dir, ["init", "-b", "trunk"]);
+    mkdirSync(join(dir, "src/core"), { recursive: true });
+    mkdirSync(join(dir, "deploy"), { recursive: true });
+    writeFileSync(join(dir, "src/core/runtime.py"), "# v1\n");
+    writeFileSync(join(dir, "deploy/release.sh"), "# v1\n");
+    writeFileSync(join(dir, "VERSION"), "1.0.0\n");
+    writeFileSync(join(dir, ".fleet-kit.json"), JSON.stringify(baseTopologyConfig(), null, 2));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-m", "chore: init on trunk"]);
+
+    git(dir, ["checkout", "-b", "release/v1.0.1"]);
+    writeFileSync(join(dir, "src/core/runtime.py"), "# unauthorized kernel change\n");
+    writeFileSync(join(dir, "VERSION"), "1.0.1\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-m", "chore: release"]);
+
+    const res = spawnSync(
+      process.execPath,
+      [TOPOLOGY, "--repo", dir, "--enforce", "--allow", "P1", "--allow-serial"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /cannot resolve default branch merge-base for --enforce/);
+
+    // Explicit --base trunk catches the out-of-scope kernel commit
+    const withBase = spawnSync(
+      process.execPath,
+      [TOPOLOGY, "--repo", dir, "--enforce", "--base", "trunk", "--allow", "P1", "--allow-serial"],
+      { encoding: "utf8" },
+    );
+    assert.equal(withBase.status, 1);
+    assert.match(withBase.stderr, /out-of-scope write: src\/core\/runtime\.py belongs to \[L0\]/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("policy-gate continues running custom_checks when classify base ref is unavailable (shallow checkout)", () => {
+  const cfg = baseTopologyConfig();
+  cfg.policy_gate.custom_checks = ["echo custom-check-ran"];
+  const dir = makeTopologyRepo(cfg);
+  try {
+    const res = spawnSync(
+      process.execPath,
+      [GATE, "--repo", dir, "--base", "000000000000000000000000000000000000dead"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stdout, /domain-topology: self-check ok/);
+    assert.match(res.stderr, /topology classification unavailable/);
+    assert.match(res.stdout, /custom-check-ran/);
+    assert.match(res.stdout, /policy-gate: all checks passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

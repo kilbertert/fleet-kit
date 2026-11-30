@@ -109,7 +109,7 @@ if (config.domain_topology !== undefined) {
       { cwd: repoRoot, env: process.env, stdio: "inherit" },
     );
     if (classifyRes.status !== 0) {
-      process.exit(classifyRes.status ?? 1);
+      console.warn("policy-gate: topology classification unavailable (e.g. shallow checkout); continuing with policy checks");
     }
   }
 }

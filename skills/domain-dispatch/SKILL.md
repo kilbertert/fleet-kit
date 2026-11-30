@@ -50,7 +50,7 @@ Classify the intended scope (either from planned paths via `fleet-domain-topolog
    - Proceed to Step 4 using a fresh verifier context.
 4. **Wave 3 — Serial Integration & Release (`platform` + `verifier`)**:
    - Merge PRs bottom-up (`kernel -> stream -> platform`) after required deterministic CI passes.
-   - Run version bumps and release metadata updates serially in a dedicated release-prep PR (`--enforce --allow <PLATFORM> --allow-serial`).
+   - Run version bumps and release metadata updates serially in a dedicated release-prep PR (`fleet-domain-topology --enforce --base origin/main --allow <PLATFORM> --allow-serial`).
    - Retire completed worktrees and archive ephemeral task sessions; keep durable architectural knowledge in repository docs, ADRs, and persistent memory rather than long-lived module chat threads.
 
 ## 4. Dispatch a context-isolated IV&V verifier

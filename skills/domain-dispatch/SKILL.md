@@ -10,26 +10,26 @@ description: >-
 
 # Orthogonal Domain Dispatch
 
-Use this procedure to partition work cleanly, keep parallel agent write sets disjoint, and prevent author self-confirmation bias during verification.
+Use this procedure **silently and autonomously** on any coding, refactoring, or release task in a repository with `domain_topology`. Keep routing invisible to the user: never ask the user to classify single-session vs four-wave, name domain IDs, run CLI commands, or manually invoke `/swarm`.
 
-## 1. Inspect the repository topology
+## 1. Inspect the repository topology (silent)
 
-1. Check `.fleet-kit.json` for `domain_topology`.
-   - If present, run `fleet-domain-topology --summary` and `fleet-domain-topology --self-check` to inspect the authoritative ownership table, serial hotspots, and default verification commands.
-   - If absent and the user wants to onboard the repository, design four orthogonal roles (`kernel`, `stream`, `platform`, `verifier`) plus `serial_paths` following `docs/DOMAIN-DISPATCH.md`, add `domain_topology` to `.fleet-kit.json`, and verify `fleet-domain-topology --self-check` reports `0` orphans and `0` overlaps.
-2. **Completion criterion**: every candidate file path for the task maps to a known domain, and `--self-check` exits `0`.
+1. Check `.fleet-kit.json` for `domain_topology` (if already injected by `SessionStart` hook, skip redundant reads).
+   - If present, locate the candidate target files for the user's request.
+   - If absent and the user explicitly asks to onboard the repository, design four orthogonal roles (`kernel`, `stream`, `platform`, `verifier`) plus `serial_paths` following `docs/DOMAIN-DISPATCH.md`, add `domain_topology` to `.fleet-kit.json`, and verify `fleet-domain-topology --self-check` reports `0` orphans and `0` overlaps.
+2. **Completion criterion**: every candidate file path maps to a declared domain (`unmapped` is empty); if any new path is unmapped under `require_full_coverage: true`, assign its owner in `.fleet-kit.json` and confirm `fleet-domain-topology --self-check` exits `0`.
 
-## 2. Choose single-session vs four-wave dispatch
+## 2. Silently classify single-session vs four-wave dispatch
 
-Classify the intended scope (either from planned paths via `fleet-domain-topology --classify --paths <csv>` or from an existing diff via `fleet-domain-topology --classify --base origin/main`):
+Run `fleet-domain-topology --classify --paths "<csv>" --json` (or `--base origin/main --json` on an existing branch) without asking the user:
 
 - **Single-session (`dispatch_mode = single-session`)**:
-  - Changes stay within one non-verifier domain and do not alter cross-domain `kernel` contracts.
-  - Implement code and co-located unit tests in one session and one task branch. Do **not** split into parallel worktrees.
-  - Before final merge on external API, auth, or runtime-contract changes, run Step 4 (context-isolated verifier).
+  - Changes stay within one non-verifier domain and do not alter downstream `kernel` contracts.
+  - Execute directly in one session and one task branch, shipping code and co-located unit tests together. Do **not** split into parallel worktrees.
+  - Before final merge on external API, auth, or runtime-contract changes, silently run Step 4 (context-isolated verifier subagent).
 - **Four-wave (`dispatch_mode = four-wave`)**:
   - Changes span two or more non-verifier domains, or alter a `kernel` contract consumed by downstream `stream`/`platform` domains.
-  - Follow Step 3 in strict wave order.
+  - Autonomously orchestrate Step 3 behind the scenes using native worktree and subagent delegation tools (do **not** wait for the user to invoke `/swarm`; if `/swarm` is already active, coordinate through it).
 
 ## 3. Execute the four waves
 

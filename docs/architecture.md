@@ -28,7 +28,7 @@
     - 受 Ruleset 精确检查名 `Workflow policy` 强绑定的门禁 → **Composite Action**（`actions/policy-gate@v1`），保证业务仓无需修改 Ruleset 即可零中断迁移。
   - **本地 CLI**：
     - Python 子包（`packages/doc-gc`）通过 `uvx --from git+https://github.com/kilbertert/fleet-kit.git@v1#subdirectory=packages/doc-gc doc-gc` 运行；
-    - Node 子包（`packages/policy-gate`）通过原生 Node 22 ESM 直接运行（含 `policy-gate.mjs`、`adr-check.mjs` 与可选正交域写集门禁 `domain-topology.mjs`，详见 [docs/DOMAIN-DISPATCH.md](DOMAIN-DISPATCH.md) 与 [ADR 0016](adr/0016-opt-in-domain-topology-and-write-scope-gate.md)）。
+    - Node 子包（`packages/policy-gate`）通过原生 Node 22 ESM 直接运行（含 `policy-gate.mjs`、`adr-check.mjs`、可选正交域写集门禁 `domain-topology.mjs` 及跨端 `SessionStart` 无感注入适配器 `domain-topology-hook.mjs`，详见 [docs/DOMAIN-DISPATCH.md](DOMAIN-DISPATCH.md) 与 [ADR 0016](adr/0016-opt-in-domain-topology-and-write-scope-gate.md)）。
   - **可复用 Agent Skill**：
     - `skills/domain-dispatch/SKILL.md` 提供跨仓库可复用的正交域与四波次派单规程，可在宿主侧按软链接挂载给交互式智能体，无需向业务仓拷贝。
 

@@ -89,7 +89,22 @@ fleet-domain-topology --enforce --base origin/main --allow S1
 fleet-domain-topology --enforce --base origin/main --allow P1 --allow-serial
 ```
 
-## 4. Routing & Four-Wave Dispatch Protocol
+## 4. Zero-Prompt Silent Autopilot (`SessionStart` Hook)
+
+To make routing completely invisible to developers — so agents automatically classify plain-language requests into `single-session` vs `four-wave` without asking users to run commands or invoke `/swarm` — wire `packages/policy-gate/domain-topology-hook.mjs` as a `SessionStart` hook:
+
+```bash
+# Antigravity (agy) SessionStart hook
+fleet-domain-topology-hook --client agy
+
+# Claude Code / Codex SessionStart hook
+fleet-domain-topology-hook --client claude
+fleet-domain-topology-hook --client codex
+```
+
+The hook reads the session payload without blocking on stdin EOF, walks up to each workspace's `.fleet-kit.json`, emits `{}` immediately once the hook payload arrives (or after a bounded 250 ms stdin deadline when no payload is sent) if `domain_topology` is absent, and injects a strictly sanitized (domain IDs, role enums, and safe paths only — no verbatim prose) silent-routing contract whenever `domain_topology` is configured.
+
+## 5. Routing & Four-Wave Dispatch Protocol
 
 1. **Routine single-domain task** (`dispatch_mode = single-session`, zero `kernel` contract changes):
    - Execute in **one session and one branch**, shipping code + co-located module unit tests together.

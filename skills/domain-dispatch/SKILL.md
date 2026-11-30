@@ -1,0 +1,66 @@
+---
+name: domain-dispatch
+description: >-
+  Route coding tasks between single-session delivery and four-wave multi-agent parallel worktrees
+  using fleet-kit's orthogonal domain_topology contract. Use when partitioning a repository into
+  disjoint ownership domains, planning a cross-domain feature or /swarm refactor, locking parallel
+  worker writeScope with fleet-domain-topology --enforce, or dispatching a context-isolated IV&V
+  verifier agent.
+---
+
+# Orthogonal Domain Dispatch
+
+Use this procedure to partition work cleanly, keep parallel agent write sets disjoint, and prevent author self-confirmation bias during verification.
+
+## 1. Inspect the repository topology
+
+1. Check `.fleet-kit.json` for `domain_topology`.
+   - If present, run `fleet-domain-topology --summary` and `fleet-domain-topology --self-check` to inspect the authoritative ownership table, serial hotspots, and default verification commands.
+   - If absent and the user wants to onboard the repository, design four orthogonal roles (`kernel`, `stream`, `platform`, `verifier`) plus `serial_paths` following `docs/DOMAIN-DISPATCH.md`, add `domain_topology` to `.fleet-kit.json`, and verify `fleet-domain-topology --self-check` reports `0` orphans and `0` overlaps.
+2. **Completion criterion**: every candidate file path for the task maps to a known domain, and `--self-check` exits `0`.
+
+## 2. Choose single-session vs four-wave dispatch
+
+Classify the intended scope (either from planned paths via `fleet-domain-topology --classify --paths <csv>` or from an existing diff via `fleet-domain-topology --classify --base origin/main`):
+
+- **Single-session (`dispatch_mode = single-session`)**:
+  - Changes stay within one non-verifier domain and do not alter cross-domain `kernel` contracts.
+  - Implement code and co-located unit tests in one session and one task branch. Do **not** split into parallel worktrees.
+  - Before final merge on external API, auth, or runtime-contract changes, run Step 4 (context-isolated verifier).
+- **Four-wave (`dispatch_mode = four-wave`)**:
+  - Changes span two or more non-verifier domains, or alter a `kernel` contract consumed by downstream `stream`/`platform` domains.
+  - Follow Step 3 in strict wave order.
+
+## 3. Execute the four waves
+
+1. **Wave 0 — Freeze `kernel` Design Rules (serial)**:
+   - Land shared interfaces, schemas, or security invariants (`kernel` domains) in a focused PR first and merge to the default branch.
+   - If multiple parallel PRs will add ADRs, reserve distinct ADR numbers up front and defer shared index edits (`serial_paths`) until final rebase.
+   - **Completion criterion**: `kernel` PR merged and local default branch fast-forwarded.
+2. **Wave 1 — Parallel Disjoint Worktrees (`stream` / `platform`)**:
+   - Start one isolated Git worktree per disjoint domain.
+   - Include the domain's co-located unit tests inside the same worker's task (never outsource unit tests to a separate QA worker).
+   - Forbid edits to `serial_paths` (such as `VERSION`, release notes, or shared lockfiles) inside parallel feature branches.
+   - Before committing or accepting any worker's output, run:
+     ```bash
+     fleet-domain-topology --enforce --base origin/main --allow <DOMAIN_ID>
+     ```
+   - **Completion criterion**: `--enforce` exits `0` and the domain's declared `verify` commands pass for every worker.
+3. **Wave 2 — Context-Isolated IV&V Verification (`verifier`)**:
+   - Proceed to Step 4 using a fresh verifier context.
+4. **Wave 3 — Serial Integration & Release (`platform` + `verifier`)**:
+   - Merge PRs bottom-up (`kernel -> stream -> platform`) after required deterministic CI passes.
+   - Run version bumps and release metadata updates serially in a dedicated release-prep PR (`fleet-domain-topology --enforce --base origin/main --allow <PLATFORM> --allow-serial`).
+   - Retire completed worktrees and archive ephemeral task sessions; keep durable architectural knowledge in repository docs, ADRs, and persistent memory rather than long-lived module chat threads.
+
+## 4. Dispatch a context-isolated IV&V verifier
+
+Never ask the authoring session to rubber-stamp its own high-risk diff using shared conversation history:
+
+1. Launch a fresh subagent or independent reviewer session with **only**:
+   - The git diff (`git diff origin/main...HEAD`) or PR reference;
+   - The explicit acceptance contract, security invariants, and black-box verification commands;
+   - Zero author chain-of-thought or justification prose.
+2. Require concrete command exit codes, black-box harness checks (running the real service on a throwaway data root when available), negative/unauthorized boundary probes, and rollback symmetry checks.
+3. Cap generator-verifier fix loops at **2 rounds**; if a failure persists after 2 rounds, stop and escalate for architectural re-planning.
+4. **Completion criterion**: verifier reports concrete observed pass/fail evidence with exact scopes and unverified gaps explicitly stated.

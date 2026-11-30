@@ -88,6 +88,32 @@ if (adrEnabled) {
   }
 }
 
+if (config.domain_topology !== undefined) {
+  if (!config.domain_topology || typeof config.domain_topology !== "object" || Array.isArray(config.domain_topology)) {
+    console.error(`policy-gate: ${configRel} "domain_topology" must be an object`);
+    process.exit(1);
+  }
+  const topologyScript = join(__dirname, "domain-topology.mjs");
+  const selfCheckRes = spawnSync(
+    process.execPath,
+    [topologyScript, "--repo", repoRoot, "--config", configRel, "--self-check"],
+    { cwd: repoRoot, env: process.env, stdio: "inherit" },
+  );
+  if (selfCheckRes.status !== 0) {
+    process.exit(selfCheckRes.status ?? 1);
+  }
+  if (baseRef) {
+    const classifyRes = spawnSync(
+      process.execPath,
+      [topologyScript, "--repo", repoRoot, "--config", configRel, "--classify", "--base", baseRef, "--committed-only"],
+      { cwd: repoRoot, env: process.env, stdio: "inherit" },
+    );
+    if (classifyRes.status !== 0) {
+      console.warn("policy-gate: topology classification unavailable (e.g. shallow checkout); continuing with policy checks");
+    }
+  }
+}
+
 const customChecks = Array.isArray(gateCfg.custom_checks) ? gateCfg.custom_checks : [];
 for (const cmd of customChecks) {
   if (typeof cmd !== "string" || !cmd.trim()) {

@@ -25,7 +25,7 @@ At the same time, copying a bespoke domain-checking script into every repository
 3. Integrate `domain-topology.mjs` into `packages/policy-gate/policy-gate.mjs` (`actions/policy-gate@v1`):
    - When `domain_topology` is absent, skip cleanly (exit `0`) for full backward compatibility.
    - When `domain_topology` is present, run `--self-check` (fail-closed) and, on PR diffs (`--base`), run `--classify --committed-only` as an informational routing report.
-4. Publish repo-agnostic guidance (`docs/DOMAIN-DISPATCH.md`) and a reusable agent skill (`skills/domain-dispatch/SKILL.md`) teaching the four-wave multi-agent dispatch protocol (`Kernel Contract -> Parallel Disjoint Worktrees -> Context-Isolated IV&V Verifier -> Serial Release`).
+4. Publish repo-agnostic guidance (`docs/DOMAIN-DISPATCH.md`), a reusable agent skill (`skills/domain-dispatch/SKILL.md`), and a fail-open `SessionStart` hook adapter (`packages/policy-gate/domain-topology-hook.mjs` supporting `agy`, `claude`, and `codex`) so agents silently classify requests and orchestrate single-session vs four-wave delivery (`Kernel Contract -> Parallel Disjoint Worktrees -> Context-Isolated IV&V Verifier -> Serial Release`) without manual user commands.
 
 ## Alternatives Considered
 

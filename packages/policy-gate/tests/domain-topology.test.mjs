@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TOPOLOGY = join(__dirname, "..", "domain-topology.mjs");
+const HOOK = join(__dirname, "..", "domain-topology-hook.mjs");
 const GATE = join(__dirname, "..", "policy-gate.mjs");
 
 function git(cwd, args) {
@@ -345,6 +346,73 @@ test("policy-gate continues running custom_checks when classify base ref is unav
     assert.match(res.stderr, /topology classification unavailable/);
     assert.match(res.stdout, /custom-check-ran/);
     assert.match(res.stdout, /policy-gate: all checks passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("domain-topology-hook injects agy systemMessage when workspace declares domain_topology", () => {
+  const dir = makeTopologyRepo();
+  try {
+    const res = spawnSync(process.execPath, [HOOK, "--client", "agy"], {
+      input: JSON.stringify({ conversationId: "c1", cwd: join(dir, "src/core"), workspacePaths: [dir] }),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    const msg = out?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+    assert.match(msg, /Silent Domain Autopilot/);
+    assert.match(msg, /- L0 \[kernel\]:/);
+    assert.match(msg, /VERSION, docs\/adr-index\.md/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("domain-topology-hook injects claude/codex additionalContext and exits cleanly without EOF", async () => {
+  const dir = makeTopologyRepo();
+  try {
+    for (const client of ["claude", "codex"]) {
+      const start = Date.now();
+      const stdout = await new Promise((resolveOut, rejectOut) => {
+        const child = spawn(process.execPath, [HOOK, "--client", client], {
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        child.stdout.on("data", (d) => {
+          out += d.toString("utf8");
+        });
+        child.on("error", rejectOut);
+        child.on("exit", (code) => {
+          if (code !== 0) rejectOut(new Error(`exit code ${code}`));
+          else resolveOut(out);
+        });
+        // Write JSON payload WITHOUT closing stdin (simulates Codex keeping hook stdin open).
+        child.stdin.write(JSON.stringify({ cwd: dir }));
+      });
+      const elapsedMs = Date.now() - start;
+      assert.ok(elapsedMs < 1000, `${client} hook should resolve without waiting for EOF (took ${elapsedMs}ms)`);
+      const parsed = JSON.parse(stdout);
+      assert.equal(parsed.continue, true);
+      assert.equal(parsed.hookSpecificOutput?.hookEventName, "SessionStart");
+      assert.match(parsed.hookSpecificOutput?.additionalContext ?? "", /Silent Domain Autopilot/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("domain-topology-hook returns empty JSON no-op when repo has no domain_topology", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-hook-noop-"));
+  try {
+    git(dir, ["init", "-b", "main"]);
+    writeFileSync(join(dir, ".fleet-kit.json"), JSON.stringify({ schema: "fleet.config/v1", fleet_kit_ref: "v1", consensus_compatibility: ">=1.0.0 <2.0.0" }));
+    const res = spawnSync(process.execPath, [HOOK, "--client", "agy"], {
+      input: JSON.stringify({ cwd: dir }),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0);
+    assert.deepEqual(JSON.parse(res.stdout), {});
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

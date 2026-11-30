@@ -102,7 +102,7 @@ fleet-domain-topology-hook --client claude
 fleet-domain-topology-hook --client codex
 ```
 
-The hook reads the session payload without blocking on stdin EOF, walks up to the repository's `.fleet-kit.json`, emits `{}` in under 10 ms when `domain_topology` is absent, and injects a compact silent-routing contract whenever `domain_topology` is configured.
+The hook reads the session payload without blocking on stdin EOF, walks up to each workspace's `.fleet-kit.json`, emits `{}` immediately once the hook payload arrives (or after a bounded 250 ms stdin deadline when no payload is sent) if `domain_topology` is absent, and injects a strictly sanitized (domain IDs, role enums, and safe paths only — no verbatim prose) silent-routing contract whenever `domain_topology` is configured.
 
 ## 5. Routing & Four-Wave Dispatch Protocol
 

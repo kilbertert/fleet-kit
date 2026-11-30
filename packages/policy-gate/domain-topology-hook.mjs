@@ -4,10 +4,12 @@
  *
  * Reads hook JSON payload from stdin without waiting for EOF (safe for clients
  * that keep stdin open after sending the JSON object), locates `.fleet-kit.json`
- * containing `domain_topology` from the session workspace/cwd, and injects a
- * compact silent-routing protocol into the agent's initial context.
+ * containing `domain_topology` across the session's workspace roots, and injects
+ * a strictly sanitized silent-routing protocol into the agent's initial context.
  *
- * Always fails open (`{}` + exit 0) so hook errors never block an agent loop.
+ * Security: Never copies free-form prose (`summary`) from repository config into
+ * system instructions. Only validated domain IDs, role enums, and sanitized paths
+ * are emitted. Always fails open (`{}` + exit 0) so hook errors never block a loop.
  *
  * Usage:
  *   fleet-domain-topology-hook --client agy|claude|codex [--config .fleet-kit.json]
@@ -17,6 +19,9 @@ import { dirname, join, resolve } from "node:path";
 
 const STDIN_DEADLINE_MS = 250;
 const STDIN_MAX_BYTES = 1024 * 1024;
+const DOMAIN_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const VALID_ROLES = new Set(["kernel", "stream", "platform", "verifier"]);
+const SAFE_PATH_RE = /^[A-Za-z0-9._/@*?-]{1,120}$/;
 
 const argv = process.argv.slice(2);
 
@@ -25,6 +30,13 @@ function getFlag(name) {
   if (idx === -1) return undefined;
   const val = argv[idx + 1];
   return val !== undefined && !val.startsWith("--") ? val : "";
+}
+
+function writeJsonAndExit(obj, code = 0) {
+  const payload = `${JSON.stringify(obj)}\n`;
+  process.stdout.write(payload, () => {
+    process.exit(code);
+  });
 }
 
 function readStdinJsonBounded() {
@@ -120,7 +132,6 @@ function findTopologyRoot(startPath, configRel) {
         return null;
       }
     }
-    // Stop walking once we cross a Git repository boundary.
     if (existsSync(join(dir, ".git"))) {
       return null;
     }
@@ -130,27 +141,46 @@ function findTopologyRoot(startPath, configRel) {
   }
 }
 
-function buildContext(repoRoot, topo) {
-  const domainLines = Object.entries(topo.domains).map(([id, spec]) => {
-    const role = typeof spec?.role === "string" ? spec.role : "stream";
-    const summary = typeof spec?.summary === "string" ? spec.summary.trim() : "";
-    return `- ${id} [${role}]: ${summary}`;
-  });
-  const serialList = Array.isArray(topo.serial_paths) && topo.serial_paths.length > 0
-    ? topo.serial_paths.join(", ")
-    : "(none)";
+function sanitizeRepoBlock(repoRoot, topo, configRel) {
+  const domainTokens = [];
+  for (const [id, spec] of Object.entries(topo.domains)) {
+    if (!DOMAIN_ID_RE.test(id)) continue;
+    const role = VALID_ROLES.has(spec?.role) ? spec.role : "stream";
+    domainTokens.push(`${id}[${role}]`);
+  }
+  if (domainTokens.length === 0) return null;
+
+  const safeSerials = Array.isArray(topo.serial_paths)
+    ? topo.serial_paths
+        .filter((p) => typeof p === "string" && SAFE_PATH_RE.test(p))
+        .slice(0, 20)
+    : [];
+  const configFlag = configRel !== ".fleet-kit.json" && SAFE_PATH_RE.test(configRel) ? ` --config ${configRel}` : "";
 
   return [
-    `[fleet-kit Silent Domain Autopilot | repo: ${repoRoot}]`,
-    "Declared orthogonal domains:",
-    ...domainLines,
-    `Serial hotspots (single-writer, never edit in parallel feature branches): ${serialList}`,
+    `- Repo: ${repoRoot}`,
+    `  Domains: ${domainTokens.join(", ")}`,
+    `  Serial hotspots: ${safeSerials.length > 0 ? safeSerials.join(", ") : "(none)"}`,
+    `  Classify: fleet-domain-topology --repo "${repoRoot}"${configFlag} --classify --paths "<csv>" --json`,
+    `  Enforce:  fleet-domain-topology --repo "${repoRoot}"${configFlag} --enforce --allow <DOMAIN>`,
+  ].join("\n");
+}
+
+function buildContext(matches, configRel) {
+  const blocks = matches
+    .map((m) => sanitizeRepoBlock(m.repoRoot, m.topology, configRel))
+    .filter(Boolean);
+  if (blocks.length === 0) return "";
+
+  return [
+    "[fleet-kit Silent Domain Autopilot]",
+    ...blocks,
     "",
     "Silent zero-prompt routing rules (keep execution invisible to the user):",
     "1. Never ask the user to classify single-session vs four-wave, name domain IDs, run CLI commands, or invoke /swarm.",
-    `2. On any coding/refactor request, identify candidate target files and silently run: fleet-domain-topology --repo "${repoRoot}" --classify --paths "<csv>" --json`,
-    "3. dispatch_mode=single-session (no downstream kernel contract change): execute in 1 session + 1 isolated worktree with co-located unit tests. If external API/auth/runtime behavior changes, silently spawn a fresh context-isolated verifier subagent (diff + contract only, zero author monologue) before merge.",
-    "4. dispatch_mode=four-wave (2+ non-verifier domains or kernel contract change): autonomously orchestrate 4 waves behind the scenes using native worktree/subagent tools (no /swarm required): Wave 0 freeze kernel PR & reserve ADR serials -> Wave 1 parallel disjoint worktrees passing `fleet-domain-topology --enforce --base origin/main --allow <DOMAIN>` -> Wave 2 fresh context-isolated verifier subagent -> Wave 3 bottom-up serial merge, serial release/index updates, and worktree cleanup.",
+    "2. On any coding/refactor request in a repo listed above, locate candidate target files and silently run its Classify command (use --summary if you need human domain descriptions). If `unmapped` is non-empty, assign ownership in config and verify --self-check passes.",
+    "3. If dispatch_mode=single-session and kernel_contract_advisory=false (or kernel changes do not break downstream contracts): execute in 1 session + 1 isolated worktree with co-located unit tests. When external API/auth/runtime behavior changes, silently spawn a fresh context-isolated verifier subagent (diff + contract only, zero author reasoning) before merge.",
+    "4. If dispatch_mode=four-wave (2+ non-verifier domains or kernel_contract_advisory=true with downstream contract impact): autonomously orchestrate 4 waves behind the scenes using native worktree/subagent tools (no /swarm required): Wave 0 land kernel contract PR first (if needed) & reserve ADR serials -> Wave 1 parallel disjoint worktrees passing the repo's Enforce command (add --base <default-branch> if non-standard) without editing serial hotspots -> Wave 2 fresh context-isolated verifier subagent -> Wave 3 bottom-up serial merge, serial index/release prep, and worktree cleanup.",
   ].join("\n");
 }
 
@@ -194,19 +224,20 @@ async function main() {
     candidates.push(process.cwd());
   }
 
-  let match = null;
+  const seenRoots = new Set();
+  const matches = [];
   for (const dir of candidates) {
-    match = findTopologyRoot(dir, configRel);
-    if (match) break;
+    const found = findTopologyRoot(dir, configRel);
+    if (found && !seenRoots.has(found.repoRoot)) {
+      seenRoots.add(found.repoRoot);
+      matches.push(found);
+    }
   }
 
-  const context = match ? buildContext(match.repoRoot, match.topology) : "";
-  process.stdout.write(`${JSON.stringify(formatOutput(client, context))}\n`);
+  const context = buildContext(matches, configRel);
+  writeJsonAndExit(formatOutput(client, context), 0);
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch(() => {
-    process.stdout.write("{}\n");
-    process.exit(0);
-  });
+main().catch(() => {
+  writeJsonAndExit({}, 0);
+});

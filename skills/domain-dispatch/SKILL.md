@@ -17,7 +17,7 @@ Use this procedure **silently and autonomously** on any coding, refactoring, or 
 1. Check `.fleet-kit.json` for `domain_topology` (if already injected by `SessionStart` hook, skip redundant reads).
    - If present, locate the candidate target files for the user's request.
    - If absent and the user explicitly asks to onboard the repository, design four orthogonal roles (`kernel`, `stream`, `platform`, `verifier`) plus `serial_paths` following `docs/DOMAIN-DISPATCH.md`, add `domain_topology` to `.fleet-kit.json`, and verify `fleet-domain-topology --self-check` reports `0` orphans and `0` overlaps.
-2. **Completion criterion**: candidate file paths for the task are mapped against `domain_topology`.
+2. **Completion criterion**: every candidate file path maps to a declared domain (`unmapped` is empty); if any new path is unmapped under `require_full_coverage: true`, assign its owner in `.fleet-kit.json` and confirm `fleet-domain-topology --self-check` exits `0`.
 
 ## 2. Silently classify single-session vs four-wave dispatch
 

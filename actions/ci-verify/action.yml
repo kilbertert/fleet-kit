@@ -17,6 +17,10 @@ inputs:
     description: "Maximum skipped test count (overrides .fleet-kit.json when set)"
     required: false
     default: ""
+  expected_reports:
+    description: "Minimum number of JUnit XML report files expected (e.g. total_shards)"
+    required: false
+    default: ""
   upstream_ok:
     description: "Whether all upstream jobs succeeded (true/false); fails closed when false"
     required: false
@@ -46,6 +50,7 @@ runs:
         TEST_TIER: ${{ inputs.tier }}
         FLOOR: ${{ inputs.floor }}
         MAX_SKIPPED: ${{ inputs.max_skipped }}
+        EXPECTED_REPORTS: ${{ inputs.expected_reports }}
         UPSTREAM_OK: ${{ inputs.upstream_ok }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
@@ -61,6 +66,9 @@ runs:
         fi
         if [ -n "$MAX_SKIPPED" ]; then
           args+=(--max-skipped "$MAX_SKIPPED")
+        fi
+        if [ -n "$EXPECTED_REPORTS" ]; then
+          args+=(--expected-reports "$EXPECTED_REPORTS")
         fi
         args+=("$REPORTS_PATH")
         node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" "${args[@]}"

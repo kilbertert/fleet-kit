@@ -407,11 +407,41 @@ test("verify-junit aggregates multi-shard reports and fails closed on floor, ski
       () => parseJunitXml('<testsuite><testcase name="a"><failure></testcase></failure></testsuite>', "nested.xml"),
       /unexpected <\/testcase>/,
     );
+    assert.throws(
+      () => parseJunitXml('<testsuite><testcase name="a" <testcase name="b"/></testsuite>', "unterminated.xml"),
+      /unexpected '<' inside tag/,
+    );
+    const nestedFail = parseJunitXml(
+      '<testsuite><testcase name="wrapped"><wrapper><failure message="x"/></wrapper></testcase></testsuite>',
+      "wrapped.xml",
+    );
+    assert.deepEqual(nestedFail, { label: "wrapped.xml", total: 1, passed: 0, skipped: 0, failed: 1 });
     const quotedGt = parseJunitXml(
       '<testsuites><testsuite><testcase name="a > b"/><testcase name="c > d"><skipped/></testcase></testsuite></testsuites>',
       "quoted.xml",
     );
     assert.deepEqual(quotedGt, { label: "quoted.xml", total: 2, passed: 1, skipped: 1, failed: 0 });
+
+    // Missing shard report count fails closed when --expected-reports is supplied.
+    res = spawnSync(
+      process.execPath,
+      [
+        CI_GATE,
+        "--verify-junit",
+        "--tier",
+        "full",
+        "--floor",
+        "1",
+        "--max-skipped",
+        "5",
+        "--expected-reports",
+        "4",
+        reports,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /reports=3 < expected_reports=4/);
 
     // Missing explicitly named report path fails closed even when sibling report passes.
     res = spawnSync(

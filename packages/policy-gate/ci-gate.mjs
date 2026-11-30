@@ -463,7 +463,7 @@ export function parseJunitXml(xmlText, label = "<memory>") {
   let failed = 0;
   let activeCase = null;
 
-  const findTagEnd = (startIdx) => {
+  const findTagEnd = (startIdx, { allowNestedLt = false } = {}) => {
     let quote = "";
     for (let i = startIdx; i < len; i += 1) {
       const ch = src[i];
@@ -471,6 +471,8 @@ export function parseJunitXml(xmlText, label = "<memory>") {
         if (ch === quote) quote = "";
       } else if (ch === '"' || ch === "'") {
         quote = ch;
+      } else if (ch === "<" && !allowNestedLt) {
+        throw new Error(`${label}: malformed XML (unexpected '<' inside tag at offset ${i})`);
       } else if (ch === ">") {
         return i;
       }
@@ -511,7 +513,7 @@ export function parseJunitXml(xmlText, label = "<memory>") {
       continue;
     }
     if (src.startsWith("<!", lt)) {
-      const end = findTagEnd(lt + 2);
+      const end = findTagEnd(lt + 2, { allowNestedLt: true });
       if (end === -1) throw new Error(`${label}: malformed XML (unclosed declaration)`);
       pos = end + 1;
       continue;
@@ -580,7 +582,7 @@ export function parseJunitXml(xmlText, label = "<memory>") {
       } else {
         activeCase = { failed: false, skipped: false };
       }
-    } else if (activeCase && stack[stack.length - 1] === "testcase") {
+    } else if (activeCase) {
       if (tagName === "failure" || tagName === "error") {
         activeCase.failed = true;
       } else if (tagName === "skipped") {
@@ -633,7 +635,15 @@ function collectXmlFiles(paths) {
   return { xmlFiles: [...found].sort(), missingPaths };
 }
 
-export function verifyJunitReports({ paths, tier, floor, maxSkipped, upstreamOk = true, summaryPath = "" }) {
+export function verifyJunitReports({
+  paths,
+  tier,
+  floor,
+  maxSkipped,
+  expectedReports = 1,
+  upstreamOk = true,
+  summaryPath = "",
+}) {
   const { xmlFiles, missingPaths } = collectXmlFiles(paths);
   const perFile = [];
   const parseErrors = [];
@@ -666,6 +676,8 @@ export function verifyJunitReports({ paths, tier, floor, maxSkipped, upstreamOk 
   }
   if (xmlFiles.length === 0) {
     reasons.push("no JUnit XML report files found");
+  } else if (xmlFiles.length < expectedReports) {
+    reasons.push(`reports=${xmlFiles.length} < expected_reports=${expectedReports}`);
   }
   if (parseErrors.length > 0) {
     reasons.push(...parseErrors);
@@ -882,6 +894,11 @@ function runCli(argv) {
           : cfg
             ? cfg.junit_gate.max_skipped
             : 10;
+      const expectedReportsFlag = getFlag("--expected-reports");
+      const expectedReports =
+        expectedReportsFlag !== undefined && expectedReportsFlag !== ""
+          ? parseNonNegativeIntOverride(expectedReportsFlag, "--expected-reports")
+          : 1;
       const upstreamFlag = getFlag("--upstream-ok");
       const upstreamOk = upstreamFlag === undefined ? true : upstreamFlag.toLowerCase() === "true";
 
@@ -891,6 +908,7 @@ function runCli(argv) {
         "--tier",
         "--floor",
         "--max-skipped",
+        "--expected-reports",
         "--upstream-ok",
         "--summary-path",
       ]);
@@ -911,6 +929,7 @@ function runCli(argv) {
         tier,
         floor,
         maxSkipped,
+        expectedReports,
         upstreamOk,
         summaryPath,
       });

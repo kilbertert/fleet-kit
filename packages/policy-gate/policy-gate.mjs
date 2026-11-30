@@ -114,6 +114,18 @@ if (config.domain_topology !== undefined) {
   }
 }
 
+if (config.ci_gate !== undefined) {
+  const ciGateScript = join(__dirname, "ci-gate.mjs");
+  const ciGateRes = spawnSync(
+    process.execPath,
+    [ciGateScript, "--repo", repoRoot, "--config", configRel, "--self-check"],
+    { cwd: repoRoot, env: process.env, stdio: "inherit" },
+  );
+  if (ciGateRes.status !== 0) {
+    process.exit(ciGateRes.status ?? 1);
+  }
+}
+
 const customChecks = Array.isArray(gateCfg.custom_checks) ? gateCfg.custom_checks : [];
 for (const cmd of customChecks) {
   if (typeof cmd !== "string" || !cmd.trim()) {

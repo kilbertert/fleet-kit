@@ -1,0 +1,58 @@
+name: "fleet-kit CI LPT Test Sharder"
+description: "Deterministically partition test files across shards using LPT balancing from .fleet-kit.json."
+
+inputs:
+  shard:
+    description: "1-based shard index for this matrix leg"
+    required: true
+  total_shards:
+    description: "Total active shards"
+    required: true
+  tier:
+    description: "Resolved test tier (full or docs)"
+    required: false
+    default: "full"
+  config_path:
+    description: "Relative path to .fleet-kit.json in the caller repository"
+    required: false
+    default: ".fleet-kit.json"
+  node_version:
+    description: "Node.js major version"
+    required: false
+    default: "22"
+
+outputs:
+  count:
+    description: "Number of test files assigned to this shard"
+    value: ${{ steps.shard.outputs.count }}
+  file_list_path:
+    description: "Path to newline-delimited list of test files assigned to this shard"
+    value: ${{ steps.shard.outputs.file_list_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Partition test files for shard
+      id: shard
+      shell: bash
+      env:
+        CONFIG_PATH: ${{ inputs.config_path }}
+        SHARD_INDEX: ${{ inputs.shard }}
+        TOTAL_SHARDS: ${{ inputs.total_shards }}
+        TEST_TIER: ${{ inputs.tier }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        out_file="${RUNNER_TEMP}/fleet-ci-shard-${SHARD_INDEX}.txt"
+        node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" \
+          --config "$CONFIG_PATH" \
+          --shard-files \
+          --shard "${SHARD_INDEX}/${TOTAL_SHARDS}" \
+          --tier "$TEST_TIER" \
+          --output-file "$out_file" \
+          --github-output "$GITHUB_OUTPUT"

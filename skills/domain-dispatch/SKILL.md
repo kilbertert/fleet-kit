@@ -64,3 +64,16 @@ Never ask the authoring session to rubber-stamp its own high-risk diff using sha
 2. Require concrete command exit codes, black-box harness checks (running the real service on a throwaway data root when available), negative/unauthorized boundary probes, and rollback symmetry checks.
 3. Cap generator-verifier fix loops at **2 rounds**; if a failure persists after 2 rounds, stop and escalate for architectural re-planning.
 4. **Completion criterion**: verifier reports concrete observed pass/fail evidence with exact scopes and unverified gaps explicitly stated.
+
+## 5. Pre-Push Fast Gate & Preemptive Review Protocol
+
+Minimize serial PR merge latency without weakening deterministic CI or Rulesets:
+
+1. **Pre-push local fast gate (<15s) before opening a Ready PR**:
+   - Run repository formatter/linter, policy/topology checks (`fleet-domain-topology --enforce` / `policy-gate`), and targeted single-worker tests for touched modules (`-n 0` where supported to avoid host-wide multi-worker slot contention).
+   - For high-risk changes requiring Step 4 (`V1` context-isolated verifier), complete `V1` verification *before* marking the PR Ready so obvious defects never burn a remote CI round.
+2. **2.5-minute preemptive review & main-sync coalescing**:
+   - Once a PR is Ready, do **not** block blindly on `gh pr checks --watch` until the full CI run completes before inspecting advisory review feedback (`Devin Review`).
+   - Check advisory review arrival around `T ≈ 2–2.5 min` concurrently with CI; if actionable findings exist or `origin/main` has advanced, coalesce the fix + `origin/main` sync into **one** push so `concurrency.cancel-in-progress: true` preempts the in-flight run instead of running 2–4 back-to-back CI cycles.
+3. **Horizontal sharding over coverage cuts**:
+   - Never drop cross-domain suites on the final merge gate merely because `domain_topology` isolates write scopes (write-scope domains are not guaranteed to be acyclic runtime import graphs). Use `.fleet-kit.json` `ci_gate` (`actions/ci-{plan,shard,verify}@v1`) for three-dot merge-base tiering + LPT horizontal sharding while preserving 100% aggregated pass/skip floors.

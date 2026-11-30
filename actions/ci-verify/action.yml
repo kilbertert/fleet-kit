@@ -1,0 +1,66 @@
+name: "fleet-kit CI Aggregated JUnit Gate"
+description: "Aggregate multi-shard JUnit XML reports and enforce fail-closed pass/skip floors (preserves caller job name)."
+
+inputs:
+  reports_path:
+    description: "Directory or file path containing JUnit XML reports"
+    required: true
+  tier:
+    description: "Resolved test tier (full or docs)"
+    required: false
+    default: "full"
+  floor:
+    description: "Minimum passed test count (overrides .fleet-kit.json when set)"
+    required: false
+    default: ""
+  max_skipped:
+    description: "Maximum skipped test count (overrides .fleet-kit.json when set)"
+    required: false
+    default: ""
+  upstream_ok:
+    description: "Whether all upstream jobs succeeded (true/false); fails closed when false"
+    required: false
+    default: "true"
+  config_path:
+    description: "Relative path to .fleet-kit.json in the caller repository"
+    required: false
+    default: ".fleet-kit.json"
+  node_version:
+    description: "Node.js major version"
+    required: false
+    default: "22"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Verify aggregated JUnit XML reports
+      shell: bash
+      env:
+        CONFIG_PATH: ${{ inputs.config_path }}
+        REPORTS_PATH: ${{ inputs.reports_path }}
+        TEST_TIER: ${{ inputs.tier }}
+        FLOOR: ${{ inputs.floor }}
+        MAX_SKIPPED: ${{ inputs.max_skipped }}
+        UPSTREAM_OK: ${{ inputs.upstream_ok }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        args=(
+          --config "$CONFIG_PATH"
+          --verify-junit
+          --tier "$TEST_TIER"
+          --upstream-ok "$UPSTREAM_OK"
+        )
+        if [ -n "$FLOOR" ]; then
+          args+=(--floor "$FLOOR")
+        fi
+        if [ -n "$MAX_SKIPPED" ]; then
+          args+=(--max-skipped "$MAX_SKIPPED")
+        fi
+        args+=("$REPORTS_PATH")
+        node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" "${args[@]}"

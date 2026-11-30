@@ -20,7 +20,8 @@
 | 模块 | 分发形态 | 适用场景 | 状态 |
 | :--- | :--- | :--- | :--- |
 | **`Doc-GC`**（`packages/doc-gc`） | Python CLI（`uvx`）+ Reusable Workflows `doc-lifecycle-pr.yml@v1` / `doc-lifecycle-audit.yml@v1` | 文档写入门禁、失鲜/幽灵引用检测、一键冷归档（支持本仓/外仓）、周期体检滚动台账 | `@v1` 已上线 |
-| **`Policy & ADR Gate`**（`packages/policy-gate`） | Node CLI + Composite Action `actions/policy-gate@v1` | `.fleet-kit.json` 契约校验、ADR 门禁、可选正交域拓扑与写集锁（`domain-topology.mjs`）及自定义确定性检查；保持 GitHub Ruleset 检查名 `Workflow policy` 零中断 | `@v1` 已上线 |
+| **`Policy & ADR Gate`**（`packages/policy-gate`） | Node CLI + Composite Action `actions/policy-gate@v1` | `.fleet-kit.json` 契约校验、ADR 门禁、可选正交域拓扑与写集锁（`domain-topology.mjs`）、可选 CI 门禁契约自检（`ci-gate.mjs`）及自定义确定性检查；保持 GitHub Ruleset 检查名 `Workflow policy` 零中断 | `@v1` 已上线 |
+| **`CI Gate & Sharding`**（`packages/policy-gate/ci-gate.mjs`） | Node CLI（`fleet-ci-gate`）+ Composite Actions `actions/ci-{plan,shard,verify}@v1` | 三点 merge-base 分档与路径路由（兼容 `pull_request`/`merge_group`）、LPT 均衡水平分片、多 XML 聚合门禁（保持 Ruleset 必需检查名 `verify` 零中断，见 [ADR 0017](docs/adr/0017-zero-copy-ci-sharding-and-preemptive-review-protocol.md)） | `@v1` 已上线 |
 | **`Domain Dispatch`**（`skills/domain-dispatch` + `docs/DOMAIN-DISPATCH.md`） | 跨仓通用 Agent Skill + `fleet-domain-topology` CLI | 正交域主权划分（`kernel`/`stream`/`platform`/`verifier`）、单会话 vs 四波次多智能体派单与并行 worktree 写集硬锁 | `@v1` 已上线 |
 | **`Spec-Tree`** | Reusable Workflow `spec-tree.yml@v1` | 规格树锚点漂移校验 | `@v1` 已上线 |
 | **`Delivery & Repo Hygiene`** | Reusable Workflows `gitlab-mirror.yml@v1` / `cleanup-closed-pr-branch.yml@v1` / `sync-open-prs.yml@v1` | GitLab 镜像同步、关闭未合入 PR 分支安全清理、Open PR 状态汇总与受控同步 | `@v1` 已上线 |

@@ -1,0 +1,65 @@
+name: "fleet-kit CI Tier & Route Planner"
+description: "Deterministic three-dot merge-base tiering, route activation, and shard matrix planner (fail-closed; caller must checkout with fetch-depth: 0 to resolve merge-base)."
+
+inputs:
+  config_path:
+    description: "Relative path to .fleet-kit.json in the caller repository"
+    required: false
+    default: ".fleet-kit.json"
+  base_sha:
+    description: "Base commit SHA (defaults to PR or merge_group base SHA)"
+    required: false
+    default: ""
+  head_sha:
+    description: "Head commit SHA (defaults to PR or merge_group head SHA)"
+    required: false
+    default: ""
+  node_version:
+    description: "Node.js major version"
+    required: false
+    default: "22"
+
+outputs:
+  tier:
+    description: "Resolved test tier (full or docs)"
+    value: ${{ steps.plan.outputs.tier }}
+  floor:
+    description: "Minimum passed test count required for this tier"
+    value: ${{ steps.plan.outputs.floor }}
+  max_skipped:
+    description: "Maximum allowed skipped tests"
+    value: ${{ steps.plan.outputs.max_skipped }}
+  shards_json:
+    description: "JSON array of active shard indices (e.g. [1,2,3] or [1])"
+    value: ${{ steps.plan.outputs.shards_json }}
+  total_shards:
+    description: "Number of active shards"
+    value: ${{ steps.plan.outputs.total_shards }}
+  routes_json:
+    description: "JSON object mapping declared route names to boolean activation flags"
+    value: ${{ steps.plan.outputs.routes_json }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Plan CI tier, routes, and shard matrix
+      id: plan
+      shell: bash
+      env:
+        CONFIG_PATH: ${{ inputs.config_path }}
+        BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha || '' }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" \
+          --config "$CONFIG_PATH" \
+          --plan \
+          --base "$BASE_SHA" \
+          --head "$HEAD_SHA" \
+          --github-output "$GITHUB_OUTPUT"

@@ -1,4 +1,4 @@
-"""文档生命周期策略配置加载与标准化（支持 fleet.doc_lifecycle/v1 与向后兼容 aiops.doc_lifecycle/v1）。"""
+"""Load current and legacy document lifecycle policies."""
 
 from __future__ import annotations
 
@@ -19,7 +19,16 @@ DEFAULT_THRESHOLDS: dict[str, int] = {
     "bloat_stale_dated_docs": 5,
 }
 
-DEFAULT_CODE_PREFIXES = ["src/", "services/", "app/", "deploy/", "ops/", "tools/", "scripts/", "tests/"]
+DEFAULT_CODE_PREFIXES = [
+    "src/",
+    "services/",
+    "app/",
+    "deploy/",
+    "ops/",
+    "tools/",
+    "scripts/",
+    "tests/",
+]
 DEFAULT_DOC_SCAN_PREFIXES = ["docs/", "deploy/", "ops/", "llmdoc/"]
 DEFAULT_DOC_ROOT_FILES = ["README.md", "AGENTS.md", "CLAUDE.md", "GLOSSARY.md"]
 
@@ -41,7 +50,10 @@ def load_policy(root: Path, config_path: str | Path = "docs/doc-lifecycle.json")
 
     raw = json.loads(resolved.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema") not in SUPPORTED_SCHEMAS:
-        raise ValueError(f"无效的文档生命周期策略 schema: {resolved} (got {raw.get('schema') if isinstance(raw, dict) else type(raw).__name__})")
+        raise ValueError(
+            f"无效的文档生命周期策略 schema: {resolved} "
+            f"(got {raw.get('schema') if isinstance(raw, dict) else type(raw).__name__})"
+        )
 
     policy = deepcopy(raw)
     is_legacy = raw.get("schema") == "aiops.doc_lifecycle/v1"
@@ -75,8 +87,14 @@ def load_policy(root: Path, config_path: str | Path = "docs/doc-lifecycle.json")
     val_dir = str(raw_val.get("dir", "docs/validation")).strip().rstrip("/")
     val_enabled = bool(raw_val.get("enabled", (root / val_dir).is_dir()))
 
-    raw_dated = raw_modules.get("dated_docs") if isinstance(raw_modules.get("dated_docs"), dict) else {}
-    dated_paths = [_normalize_prefix(p) for p in raw_dated.get("paths", ["docs/"]) if isinstance(p, str) and p.strip()]
+    raw_dated = (
+        raw_modules.get("dated_docs") if isinstance(raw_modules.get("dated_docs"), dict) else {}
+    )
+    dated_paths = [
+        _normalize_prefix(p)
+        for p in raw_dated.get("paths", ["docs/"])
+        if isinstance(p, str) and p.strip()
+    ]
     dated_enabled = bool(raw_dated.get("enabled", False))
     dated_stale_days = int(raw_dated.get("stale_days", 90))
 
@@ -135,12 +153,16 @@ def load_policy(root: Path, config_path: str | Path = "docs/doc-lifecycle.json")
     # Keep top-level mirrors for backward compatibility
     policy["adr_high_water_mark"] = adr_hwm
     policy["archived_adr_numbers"] = list(raw.get("archived_adr_numbers", []))
-    policy["gc_roots"] = list(raw.get("gc_roots", ["README.md", "AGENTS.md", "CLAUDE.md", "docs/README.md"]))
+    policy["gc_roots"] = list(
+        raw.get("gc_roots", ["README.md", "AGENTS.md", "CLAUDE.md", "docs/README.md"])
+    )
     policy["protected_paths"] = list(
         raw.get("protected_paths", ["docs/README.md", "docs/doc-lifecycle.json"])
     )
     policy["code_prefixes"] = [
-        _normalize_prefix(p) for p in raw.get("code_prefixes", DEFAULT_CODE_PREFIXES) if isinstance(p, str)
+        _normalize_prefix(p)
+        for p in raw.get("code_prefixes", DEFAULT_CODE_PREFIXES)
+        if isinstance(p, str)
     ]
     policy["doc_scan_prefixes"] = [
         _normalize_prefix(p)

@@ -2,46 +2,22 @@
 status: accepted
 ---
 
-# Refocus afk-bootstrap as fleet-kit: Zero-Copy Deterministic Governance Suite
+# 0015：分发确定性门禁，不再复制脚手架
 
 ## Context
 
-`kilbertert/afk-bootstrap` (up to `legacy-afk-1.7.39`) distributed ~55 `.sandcastle/*`
-scripts and 9 GitHub Actions workflows by copying them into consumer repositories
-and patching them via a 266 KB bash migration script (`upgrade-afk.sh`).
-
-An empirical audit on 2026-11-28 across all three adopting repositories (`AI-Ops`,
-`genesis-evidence`, `Health-Flow`) showed:
-- Heavyweight AFK coding/review sandbox workflows (`agent-implement*`, `agent-review`,
-  `agent-update-branch`, `architecture-review`) produced zero merged PRs in the last
-  1–3 months while generating 75%–100% failure or cancellation noise.
-- Every daily high-value gate (`CI`, `Workflow policy`/ADR checks, `Spec Tree`,
-  `Doc Lifecycle`, `GitLab Mirror`, PR branch hygiene) is 100% deterministic and
-  does not depend on `@ai-hero/sandcastle`, Docker sandboxes, or LLMs.
+旧脚手架向每个仓库复制数十个脚本和多条工作流。业务仓只想检查一份 ADR，也要接收与之无关的沙箱配置；修复则依赖逐仓打补丁。实际常用的策略检查、文档维护和分支清理都只需要确定性输入。
 
 ## Decision
 
-1. Rename `kilbertert/afk-bootstrap` in-place to `kilbertert/fleet-kit`, preserving
-   the legacy baseline at read-only tag `legacy-afk-1.7.39`.
-2. Refocus `fleet-kit` as a **100% deterministic, zero-copy cross-repository
-   governance and delivery suite** organized into independent opt-in modules under
-   floating major tag `@v1`:
-   - `packages/doc-gc` + `.github/workflows/doc-lifecycle.yml` (Reusable Workflow)
-   - `packages/policy-gate` + `actions/policy-gate` (Composite Action preserving
-     exact GitHub Ruleset status check name `Workflow policy`)
-   - `.github/workflows/spec-tree.yml` (Reusable Workflow)
-   - `.github/workflows/gitlab-mirror.yml`, `cleanup-closed-pr-branch.yml`,
-     `sync-open-prs.yml` (Reusable Workflows)
-3. Consumer repositories keep only declarative config (`docs/doc-lifecycle.json`,
-   `.fleet-kit.json`) and thin ~15–25 line caller workflows; platform code is never
-   copied into consumer repositories.
-4. Keep legacy `scaffold/` and `upgrade-afk.sh` frozen during Phase 1–2 migration
-   and remove them completely once all adopting repositories drop `.sandcastle/`.
+保留旧基线标签 `legacy-afk-1.7.39`，将分发单元改为可独立选用的能力。消费方持有配置与薄调用器，源仓维护实现并单向投影。L0 路径、策略和 CI 判定共用 Python 3.11+ 标准库内核 `packages/fleet_core/`；需要解析文档元数据的工具单列为 `packages/doc-gc/`。
+
+在原命名 job 内用 composite action 承载必需检查；可独立编排的任务使用 reusable workflow。两者都保留 `@v1` 入口。交互式开发由宿主工具负责，不成为门禁的运行前提。
+
+## Alternatives Considered
+
+逐仓复制便于临时修补，但两个同名检查很快不再验证同一件事。强制采用完整 CI 模板能统一实现，却会把语言构建和仓库专用发布步骤也纳入平台升级。
 
 ## Consequences
 
-- Eliminates template drift and removes the need for anchor-patching upgrade scripts.
-- Non-AFK repositories (including repos with no `llmdoc/` or `docs/adr/`) can adopt
-  individual modules such as `Doc-GC` in minutes.
-- Any future reintroduction of unattended CI AI execution requires a fresh,
-  evidence-backed ADR rather than retaining unused sandbox scaffolding.
+修复一次即可通过兼容版本分发。消费方仍负责自己的阈值、检查名和升级验证；平台改动必须同时照顾旧调用者。没有 ADR 或不使用文档归档的仓库也可以单独采用其他能力。

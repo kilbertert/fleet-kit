@@ -32,11 +32,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Set up Node.js
-      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
-      with:
-        node-version: ${{ inputs.node_version }}
-
     - name: Partition test files for shard
       id: shard
       shell: bash
@@ -49,7 +44,7 @@ runs:
       run: |
         set -euo pipefail
         out_file="${RUNNER_TEMP}/fleet-ci-shard-${SHARD_INDEX}.txt"
-        node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" \
+        python3 "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
           --config "$CONFIG_PATH" \
           --shard-files \
           --shard "${SHARD_INDEX}/${TOTAL_SHARDS}" \

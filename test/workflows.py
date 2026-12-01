@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Validate YAML syntax and security invariants across fleet-kit workflows."""
 
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -37,11 +37,12 @@ for path in WORKFLOWS:
         errors.append(f"{relative}: {error}")
         continue
 
-    on_block = workflow.get("on", {})
-    if "workflow_call" in on_block and "permissions" in workflow and workflow["permissions"] == {}:
-        errors.append(f"{relative}: reusable workflow must not declare empty top-level permissions ceiling")
+    if "permissions" in workflow and not workflow["permissions"]:
+        errors.append(f"{relative}: empty workflow permissions")
 
     for job_name, job in workflow.get("jobs", {}).items():
+        if "permissions" in job and not job["permissions"]:
+            errors.append(f"{relative}: empty permissions on {job_name}")
         for index, step in enumerate(job.get("steps", []), 1):
             actions = [key for key in ("run", "uses") if key in step]
             if len(actions) != 1:
@@ -49,7 +50,7 @@ for path in WORKFLOWS:
                     f"{relative}: job {job_name} step {index} must have exactly one run/uses action"
                 )
             run = step.get("run", "")
-            if re.search(r"git\s+push[^\n]*--force(?:-with-lease)?", run):
+            if re.search(r"git\s+push[^\n]*(?:--force(?:-with-lease)?|-f)\b", run):
                 errors.append(f"{relative}: job {job_name} step {index} force-pushes")
 
 if errors:

@@ -42,11 +42,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Set up Node.js
-      uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
-      with:
-        node-version: ${{ inputs.node_version }}
-
     - name: Plan CI tier, routes, and shard matrix
       id: plan
       shell: bash
@@ -57,7 +52,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        node "${ACTION_PATH}/../../packages/policy-gate/ci-gate.mjs" \
+        python3 "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
           --config "$CONFIG_PATH" \
           --plan \
           --base "$BASE_SHA" \

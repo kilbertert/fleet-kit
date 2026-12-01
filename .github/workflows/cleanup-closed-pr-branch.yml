@@ -48,7 +48,7 @@ jobs:
             exit 0
           fi
           case "$HEAD_REF" in
-            main|master|release/*|standby/*)
+            main|master|dev|uat|release|release/*|standby/*)
               echo "Refusing to delete protected branch: $HEAD_REF"
               exit 0
               ;;

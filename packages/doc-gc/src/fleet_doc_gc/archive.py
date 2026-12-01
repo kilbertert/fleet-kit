@@ -17,8 +17,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from fleet_doc_gc.config import load_policy, save_policy_updates
-from fleet_doc_gc.lifecycle import find_broken_adr_links, git, parse_doc_metadata
+from .config import load_policy, save_policy_updates
+from .lifecycle import find_broken_adr_links, git, parse_doc_metadata
 
 MD_LINK_RE = re.compile(r"(\[[^\]]*\])\(([^)]+)\)")
 
@@ -27,17 +27,36 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _safe_path(root: Path, rel: str | Path) -> Path:
+    root_resolved = root.resolve()
+    path = root_resolved / rel
+    resolved = path.resolve()
+    if (
+        resolved != path
+        or not resolved.is_relative_to(root_resolved)
+        or path == root_resolved
+        or ".git" in path.relative_to(root_resolved).parts
+    ):
+        raise ValueError(f"unsafe archive path: {rel}")
+    return path
+
+
 def _normalize_candidates(paths: list[str]) -> list[str]:
     cleaned: set[str] = set()
     for item in paths:
-        norm = item.strip().lstrip("./")
+        norm = item.strip()
         if not norm or norm.startswith("#"):
             continue
-        cleaned.add(norm)
+        path = Path(norm)
+        if path.is_absolute() or ".." in path.parts or ".git" in path.parts:
+            raise ValueError(f"unsafe archive candidate: {norm}")
+        cleaned.add(path.as_posix())
     return sorted(cleaned)
 
 
-def _find_code_hard_references(root: Path, candidates: list[str], policy: dict[str, Any]) -> dict[str, list[str]]:
+def _find_code_hard_references(
+    root: Path, candidates: list[str], policy: dict[str, Any]
+) -> dict[str, list[str]]:
     code_prefixes = tuple(policy["code_prefixes"])
     adr_prefix = policy["modules"]["adr"]["dir"] + "/"
     tracked = [p for p in git(root, "ls-files", "-z").split("\0") if p and (root / p).is_file()]
@@ -71,6 +90,7 @@ def validate_candidates(root: Path, raw_paths: list[str], policy: dict[str, Any]
     in_repo_dir = policy["archive"]["in_repo_dir"].rstrip("/")
     errors: list[str] = []
 
+    root_resolved = root.resolve()
     for rel in candidates:
         if not rel.startswith(allowed_prefixes):
             errors.append(f"拒绝归档文档目录之外的路径: {rel}")
@@ -81,8 +101,8 @@ def validate_candidates(root: Path, raw_paths: list[str], policy: dict[str, Any]
         if rel in protected:
             errors.append(f"拒绝归档受保护路径: {rel}")
             continue
-        full = root / rel
-        if not full.is_file():
+        full = root_resolved / rel
+        if full.resolve() != full or not full.is_file():
             errors.append(f"候选文件不存在: {rel}")
             continue
         meta = parse_doc_metadata(full.read_text(encoding="utf-8", errors="ignore"))
@@ -105,7 +125,9 @@ def _adr_path_regex(policy: dict[str, Any]) -> re.Pattern[str]:
     return re.compile(rf"^{adr_dir}/(\d{{4}})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 
 
-def _find_link_rewrite_targets(root: Path, candidate_set: set[str], policy: dict[str, Any]) -> list[str]:
+def _find_link_rewrite_targets(
+    root: Path, candidate_set: set[str], policy: dict[str, Any]
+) -> list[str]:
     tracked = [p for p in git(root, "ls-files", "-z").split("\0") if p and (root / p).is_file()]
     adr_prefix = policy["modules"]["adr"]["dir"] + "/"
     adr_index = policy["modules"]["adr"]["index"]
@@ -126,7 +148,7 @@ def _find_link_rewrite_targets(root: Path, candidate_set: set[str], policy: dict
             continue
         if adr_index and rel == adr_index:
             continue
-        path = root / rel
+        path = _safe_path(root, rel)
         text = path.read_text(encoding="utf-8", errors="ignore")
         needs = False
         for m in MD_LINK_RE.finditer(text):
@@ -196,7 +218,9 @@ def _rewrite_links(
     adr_index = policy["modules"]["adr"]["index"]
     val_prefix = policy["modules"]["validation_receipts"]["dir"] + "/"
     in_repo_dir = policy["archive"]["in_repo_dir"].rstrip("/")
-    adr_names = {Path(c).name: dest for c, dest in candidate_to_dest.items() if c.startswith(adr_prefix)}
+    adr_names = {
+        Path(c).name: dest for c, dest in candidate_to_dest.items() if c.startswith(adr_prefix)
+    }
     backtick_re = re.compile(rf"`{re.escape(adr_prefix)}(\d{{4}}-[a-z0-9-]+\.md)`")
 
     tracked = [p for p in git(root, "ls-files", "-z").split("\0") if p and (root / p).is_file()]
@@ -213,7 +237,7 @@ def _rewrite_links(
             continue
         if adr_index and rel == adr_index:
             continue
-        path = root / rel
+        path = _safe_path(root, rel)
         orig = path.read_text(encoding="utf-8")
 
         def repl_link(match: re.Match[str], src_path: Path = path) -> str:
@@ -226,7 +250,9 @@ def _rewrite_links(
             if not path_part:
                 return match.group(0)
             try:
-                resolved = (src_path.parent / path_part).resolve().relative_to(root_resolved).as_posix()
+                resolved = (
+                    (src_path.parent / path_part).resolve().relative_to(root_resolved).as_posix()
+                )
             except ValueError:
                 return match.group(0)
             if resolved in candidate_to_dest:
@@ -263,7 +289,7 @@ def _sync_adr_index(root: Path, archived_adr_filenames: set[str], policy: dict[s
     index_rel = policy["modules"]["adr"]["index"]
     if not index_rel or not archived_adr_filenames:
         return False
-    index_path = root / index_rel
+    index_path = _safe_path(root, index_rel)
     if not index_path.is_file():
         return False
     adr_dir = root / policy["modules"]["adr"]["dir"]
@@ -292,15 +318,18 @@ def _rebuild_manifest(base_dir: Path, scan_root: Path) -> tuple[int, int]:
     all_files = sorted(
         p.relative_to(base_dir).as_posix()
         for p in scan_root.rglob("*")
+        if ".git" not in p.relative_to(scan_root).parts
         if p.is_file() and p.name not in {"MANIFEST.sha256", "ARCHIVE_LIST.json", "README.md"}
     )
     manifest_lines: list[str] = []
     total_bytes = 0
     for rel in all_files:
-        raw = (base_dir / rel).read_bytes()
+        raw = _safe_path(base_dir, rel).read_bytes()
         total_bytes += len(raw)
         manifest_lines.append(f"{_sha256_bytes(raw)}  {rel}")
-    (base_dir / "MANIFEST.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    _safe_path(base_dir, "MANIFEST.sha256").write_text(
+        "\n".join(manifest_lines) + "\n", encoding="utf-8"
+    )
     subprocess.run(["sha256sum", "-c", "MANIFEST.sha256", "--quiet"], cwd=base_dir, check=True)
     return len(all_files), total_bytes
 
@@ -316,6 +345,7 @@ def apply_archive(
     today: date | None = None,
 ) -> dict[str, Any]:
     """执行先存后删冷归档（支持 external-repo 与 in-repo 双模式）。"""
+    root = root.resolve()
     today = today or datetime.now(UTC).date()
     policy = load_policy(root, config_path=config_path)
     candidates = validate_candidates(root, raw_paths, policy)
@@ -324,6 +354,8 @@ def apply_archive(
     source_sha = git(root, "rev-parse", "HEAD").strip()
     arch_cfg = policy["archive"]
     label = batch_label or f"doc-gc-{today.isoformat()}"
+    if label in {".", ".."} or Path(label).name != label:
+        raise ValueError("batch label must be a single directory name")
 
     batch_records: list[dict[str, Any]] = []
     batch_bytes = 0
@@ -335,23 +367,33 @@ def apply_archive(
 
         with tempfile.TemporaryDirectory() as tmpdir:
             arch = Path(tmpdir) / "archive"
-            subprocess.run(["git", "clone", remote_url, str(arch)], check=True, capture_output=True, text=True)
+            subprocess.run(
+                ["git", "clone", "--", remote_url, str(arch)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
 
             for rel in candidates:
                 src = root / rel
-                dst = arch / rel
+                dst = _safe_path(arch, rel)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
                 raw = src.read_bytes()
                 if dst.read_bytes() != raw:
                     raise RuntimeError(f"归档复制校验失败（字节不一致）: {rel}")
                 sha256 = _sha256_bytes(raw)
-                title = parse_doc_metadata(raw.decode("utf-8", errors="ignore"))["title"] or Path(rel).name
+                title = (
+                    parse_doc_metadata(raw.decode("utf-8", errors="ignore"))["title"]
+                    or Path(rel).name
+                )
                 batch_bytes += len(raw)
-                batch_records.append({"path": rel, "sha256": sha256, "bytes": len(raw), "title": title})
+                batch_records.append(
+                    {"path": rel, "sha256": sha256, "bytes": len(raw), "title": title}
+                )
 
             total_count, total_bytes = _rebuild_manifest(arch, arch)
-            list_path = arch / "ARCHIVE_LIST.json"
+            list_path = _safe_path(arch, "ARCHIVE_LIST.json")
             meta = (
                 json.loads(list_path.read_text(encoding="utf-8"))
                 if list_path.is_file()
@@ -374,10 +416,14 @@ def apply_archive(
             meta["archived_bytes"] = total_bytes
             meta["batches"] = batches
             meta["archived_paths"] = sorted(set(meta.get("archived_paths", [])) | candidate_set)
-            list_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            list_path.write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
 
-            readme_path = arch / "README.md"
-            existing_readme = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else "# Archive\n"
+            readme_path = _safe_path(arch, "README.md")
+            existing_readme = (
+                readme_path.read_text(encoding="utf-8") if readme_path.is_file() else "# Archive\n"
+            )
             addition = (
                 f"\n### 归档批次 `{label}`（{today.isoformat()}）\n"
                 f"- **源修订**：`{root.name}@{source_sha}`\n"
@@ -402,7 +448,8 @@ def apply_archive(
                 [
                     "commit",
                     "-m",
-                    f"chore(archive): {label} — {len(batch_records)} files from {root.name}@{source_sha[:8]}",
+                    f"chore(archive): {label} — {len(batch_records)}"
+                    f" files from {root.name}@{source_sha[:8]}",
                 ]
             )
             subprocess.run(
@@ -412,7 +459,12 @@ def apply_archive(
                 text=True,
             )
             branch = git(arch, "rev-parse", "--abbrev-ref", "HEAD").strip()
-            subprocess.run(["git", "-C", str(arch), "push", "origin", branch], check=True, capture_output=True, text=True)
+            subprocess.run(
+                ["git", "-C", str(arch), "push", "origin", branch],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             archive_sha = git(arch, "rev-parse", "HEAD").strip()
 
         permalink_prefix = f"https://github.com/{archive_repo}/blob/{archive_sha}"
@@ -420,30 +472,40 @@ def apply_archive(
         is_external = True
         archive_target = f"{archive_repo}@{archive_sha[:8]}"
     else:
-        in_repo_root = root / arch_cfg["in_repo_dir"]
-        batch_dir = in_repo_root / label
+        in_repo_root = _safe_path(root, arch_cfg["in_repo_dir"])
+        batch_dir = _safe_path(in_repo_root, label)
         batch_dir.mkdir(parents=True, exist_ok=True)
         candidate_to_dest = {}
 
         for rel in candidates:
             src = root / rel
-            dst = batch_dir / rel
+            dst = _safe_path(batch_dir, rel)
+            if dst.exists():
+                raise ValueError(f"archive candidate already exists in batch: {rel}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             raw = src.read_bytes()
             if dst.read_bytes() != raw:
                 raise RuntimeError(f"本仓归档复制校验失败（字节不一致）: {rel}")
             sha256 = _sha256_bytes(raw)
-            title = parse_doc_metadata(raw.decode("utf-8", errors="ignore"))["title"] or Path(rel).name
+            title = (
+                parse_doc_metadata(raw.decode("utf-8", errors="ignore"))["title"] or Path(rel).name
+            )
             batch_bytes += len(raw)
             dest_rel = dst.relative_to(root).as_posix()
             candidate_to_dest[rel] = dest_rel
             batch_records.append(
-                {"path": rel, "archived_to": dest_rel, "sha256": sha256, "bytes": len(raw), "title": title}
+                {
+                    "path": rel,
+                    "archived_to": dest_rel,
+                    "sha256": sha256,
+                    "bytes": len(raw),
+                    "title": title,
+                }
             )
 
         total_count, total_bytes = _rebuild_manifest(in_repo_root, in_repo_root)
-        list_path = in_repo_root / "ARCHIVE_LIST.json"
+        list_path = _safe_path(in_repo_root, "ARCHIVE_LIST.json")
         meta = (
             json.loads(list_path.read_text(encoding="utf-8"))
             if list_path.is_file()
@@ -466,7 +528,9 @@ def apply_archive(
         meta["archived_bytes"] = total_bytes
         meta["batches"] = batches
         meta["archived_paths"] = sorted(set(meta.get("archived_paths", [])) | candidate_set)
-        list_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        list_path.write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
         is_external = False
         archive_target = batch_dir.relative_to(root).as_posix()
@@ -479,14 +543,18 @@ def apply_archive(
 
     adr_re = _adr_path_regex(policy)
     archived_adr_names = {Path(rel).name for rel in candidates if adr_re.match(rel)}
-    archived_adr_nums = sorted(m.group(1) for rel in candidates if (m := adr_re.match(rel)) is not None)
+    archived_adr_nums = sorted(
+        m.group(1) for rel in candidates if (m := adr_re.match(rel)) is not None
+    )
     index_updated = _sync_adr_index(root, archived_adr_names, policy)
 
     merged_nums: list[str] | None = None
     max_num: int | None = None
     if archived_adr_nums:
         merged_nums = sorted(set(policy.get("archived_adr_numbers", [])) | set(archived_adr_nums))
-        max_num = max(int(policy["modules"]["adr"]["high_water_mark"]), max(int(n) for n in merged_nums))
+        max_num = max(
+            int(policy["modules"]["adr"]["high_water_mark"]), max(int(n) for n in merged_nums)
+        )
     if archive_sha is not None or archived_adr_nums:
         save_policy_updates(
             policy,
@@ -497,7 +565,9 @@ def apply_archive(
 
     visible = [
         p
-        for p in git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0")
+        for p in git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(
+            "\0"
+        )
         if p and (root / p).is_file()
     ]
     broken = find_broken_adr_links(root, visible, policy)

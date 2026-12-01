@@ -2,46 +2,24 @@
 status: accepted
 ---
 
-# Zero-Copy CI Tiering, LPT Sharding, Aggregated JUnit Gate, and Preemptive Review Protocol
+# 0017：水平分片缩短回归时间，聚合判定保留全量证据
 
 ## Context
 
-Repositories that adopt `domain_topology` (`ADR 0016`) parallelize implementation across disjoint worktrees, but empirical telemetry from `AI-Ops` (`#1859`–`#1884`) showed that merge lead-time was still bottlenecked by three recurring CI and lifecycle patterns:
-
-1. **Monolithic single-runner test execution**: running 5,700+ tests serially on a single 4-vCPU hosted runner took 5–7 minutes per run (88%–91% of total CI wall-clock), even on public repositories with 20 free concurrent GitHub-hosted job slots.
-2. **Two-dot diff pollution & hardcoded bash routing**: comparing `git diff $PR_BASE $PR_HEAD` instead of three-dot merge-base diff caused unrelated commits advancing on `main` to falsely escalate pure documentation PRs (`llmdoc/**/*.mdx`, `.spec/**`) into full builds and pull heavy Docker images; meanwhile, copying routing/sharding/JUnit scripts into every consumer repo would recreate template drift (`ADR 0015`).
-3. **Serialized advisory review loops**: agents routinely opened Ready PRs and blocked on `gh pr checks --watch` for 6+ minutes before inspecting advisory review comments (`Devin Review`, which arrives in ~2.5 minutes) or `origin/main` drift, causing 2.3–4.0 back-to-back full CI runs per PR (`cancelled = 0`).
-
-At the same time, static AST import analysis proved that file-ownership domains (`writeScope`) are **not** acyclic runtime call graphs — skipping cross-domain tests before merging to `main` would silently break the default branch.
+写入不同域的代码可能相互调用，按域裁掉测试会漏掉回归。另一方面，直接比较两个分支顶点会把基线后来加入的代码误算进文档 PR，触发不必要的全量构建。
 
 ## Decision
 
-1. **Extend `.fleet-kit.json` (`fleet.config/v1`, opt-in, backward compatible) with `ci_gate`**:
-   - `docs_globs` and optional `docs_test_pattern` (for documentation-only tier selection with fail-closed escalation when 0 test files match);
-   - `routes`: declarative path-glob map activating optional heavy suites or parallel frontend/build checks;
-   - `sharding`: `shards` (`1..16`), `test_roots`, `include` glob, and optional `weights` map for deterministic LPT (Longest-Processing-Time) greedy balancing;
-   - `junit_gate`: aggregated `full_floor`, `docs_floor`, and `max_skipped` ceilings.
-2. **Add zero-dependency Node 22 CLI `packages/policy-gate/ci-gate.mjs` (`fleet-ci-gate`)**:
-   - `--self-check`: integrated automatically into `packages/policy-gate/policy-gate.mjs` when `ci_gate` is declared;
-   - `--plan`: computes three-dot merge-base diff (`git merge-base <base> <head>` + `git diff --name-only --no-renames <mergeBase> <head>`), supporting both `pull_request` and `merge_group` events, failing closed to `tier=full` + all routes enabled whenever refs are missing, shallow, or empty, or when `docs_test_pattern` matches 0 test files;
-   - `--shard-files`: partitions discovered test files disjointly (`0` overlaps, `100%` union completeness) using LPT greedy balancing;
-   - `--verify-junit`: parses 1..N JUnit XML reports with zero external dependencies, checks `upstream_ok`, `failed == 0`, `sum(passed) >= floor`, and `sum(skipped) <= max_skipped`, and emits a Markdown summary to `$GITHUB_STEP_SUMMARY`.
-3. **Publish three Composite Actions under `@v1`** (plus `merge_group` base SHA fallback in `actions/policy-gate/action.yml`):
-   - `actions/ci-plan@v1`
-   - `actions/ci-shard@v1`
-   - `actions/ci-verify@v1`
-   Using Composite Actions rather than a monolithic Reusable Workflow preserves the caller repository's exact GitHub Ruleset required check name (such as `verify`) without Ruleset edits and lets each consumer keep its own language/container build steps.
-4. **Codify the Pre-Push Fast Gate & Preemptive Review Coalescing Protocol** in `skills/domain-dispatch/SKILL.md` and `docs/DOMAIN-DISPATCH.md`:
-   - Run a <15s local fast gate (format/lint + policy gate + targeted single-worker tests + context-isolated `V1` check on high-risk diffs) before marking a PR Ready;
-   - Poll advisory review (`Devin Review`) around ~2.5m concurrently with CI rather than waiting for full CI completion first, coalescing fixes and `origin/main` sync into one push so `cancel-in-progress: true` preempts stale runs.
+通过可选的 `ci_gate` 指定文档路径、附加检查路由、分片权重和 JUnit 阈值。`packages/fleet_core/ci_gate.py` 从共同祖先计算变更；基线或文档测试选择证据不足时回到全量。最长估算耗时优先，把文件逐一放入当前最轻的分片，每个文件只运行一次。
+
+在 `actions/ci-plan@v1` 之后用 `actions/ci-shard@v1` 执行分配。由原有 `verify` job 调用 `actions/ci-verify@v1`，检查上游状态、报告数量、失败数、通过下限与跳过上限。PR 和合并队列可复用同一门禁，业务构建步骤仍归消费仓。
+
+推送前先运行快速检查。在长回归运行期间处理咨询性评审；将已确认的修复与必要的基线更新放入同一次推送，让旧运行退出。评审建议不替代确定性门禁。
 
 ## Alternatives Considered
 
-- **Run only changed-domain unit tests on PR merge gates**: Strongest case is reducing CI compute by 70%+ on single-domain PRs. Rejected because `domain_topology` partitions file write scopes, not acyclic runtime imports; skipping other domains on the final merge gate allows cross-domain regressions onto `main`. Horizontal sharding delivers comparable wall-clock speedup (~4–5x) while retaining 100% full-suite coverage.
-- **Ship a single Reusable Workflow replacing consumer `ci.yml` files**: Strongest case is minimizing caller YAML to ~10 lines. Rejected because GitHub Actions prefixes Reusable Workflow check names (`caller / callee`), breaking existing `required_status_checks` (`verify`) in GitHub Rulesets, and consumer repos vary widely in packaging/frontend/container steps.
-- **Enable GitHub Merge Queue unconditionally before sharding**: Strongest case is eliminating manual `Merge main` syncs under `strict_required_status_checks_policy`. Rejected as the first step because single-session PRs (~75% of daily traffic) would pay 2x full CI latency without tiered queue gates, and workflows first need `merge_group` event compatibility (which this ADR prepares cleanly).
+只运行改动域的单测可以节省计算量，却不能发现跨域破坏。用一个 reusable workflow 包办全套回归能减少调用代码，但会改变必需检查名，也不便嵌入项目自己的构建步骤。
 
 ## Consequences
 
-- **Easier**: Any repository in the fleet can adopt three-dot diff tiering, LPT multi-runner test sharding, multi-XML floor verification, and `merge_group`-ready policy gating by adding a `ci_gate` block to `.fleet-kit.json` and calling `actions/ci-{plan,shard,verify}@v1` with zero copied scripts.
-- **Harder / Capped**: Consumer workflows using sharded jobs must wire the terminal required gate job with `if: always() && needs.plan.result != 'skipped' && !cancelled()` and pass `upstream_ok` explicitly to `actions/ci-verify@v1` so upstream job failures always turn the required check red while Draft PRs stay cleanly skipped.
+多 runner 可以并行完成相同覆盖面的测试，耗时受最重分片与排队时间限制。消费方必须让最终 job 在上游失败时仍能判定失败，并传入预期报告数；只聚合已经上传的报告，会把丢失分片误当作成功。

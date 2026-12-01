@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       gitlab_target_url:
-        description: "Target GitLab repository path without scheme/credentials, e.g. git.qushiyun.com:801/ai-products/ai-ops.git"
+        description: "Target GitLab repository path without scheme/credentials, e.g. git.example.org/group/project.git"
         required: true
         type: string
       ssl_verify:
@@ -31,8 +31,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          git clone --bare \
-            "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" \
+          git -c credential.helper="!gh auth git-credential" clone --bare \
+            "https://github.com/${REPO}.git" \
             repo.git
           git -C repo.git for-each-ref --format='%(refname)' 'refs/pull' \
             | xargs -r -n1 git -C repo.git update-ref -d
@@ -44,5 +44,5 @@ jobs:
           SSL_VERIFY: ${{ inputs.ssl_verify }}
         run: |
           set -euo pipefail
-          git -C repo.git -c "http.sslVerify=${SSL_VERIFY}" push --mirror \
-            "https://oauth2:${GITLAB_TOKEN}@${TARGET_URL}"
+          git -C repo.git -c 'credential.helper=!f() { test "$1" != get || printf "username=oauth2\npassword=%s\n" "$GITLAB_TOKEN"; }; f' -c "http.sslVerify=${SSL_VERIFY}" push --mirror \
+            "https://${TARGET_URL}"

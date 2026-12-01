@@ -18,6 +18,8 @@ def path_matches(path: str, pattern: str) -> bool:
             return not parts
         if rules[0] == "**":
             return _match(parts, rules[1:]) or bool(parts and _match(parts[1:], rules))
-        return bool(parts and fnmatch.fnmatchcase(parts[0], rules[0]) and _match(parts[1:], rules[1:]))
+        return bool(
+            parts and fnmatch.fnmatchcase(parts[0], rules[0]) and _match(parts[1:], rules[1:])
+        )
 
     return _match(path.split("/"), pattern.split("/"))

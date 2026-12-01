@@ -1,6 +1,6 @@
 # Orthogonal Domain Topology & Four-Wave Multi-Agent Dispatch
 
-This document defines the opt-in `domain_topology` contract in `.fleet-kit.json` and the zero-copy deterministic CLI (`packages/policy-gate/domain-topology.mjs`) shipped under `kilbertert/fleet-kit@v1`.
+This document defines the opt-in `domain_topology` contract in `.fleet-kit.json` and the zero-copy deterministic CLI (`packages/fleet_core/domain_topology.py`) shipped under `kilbertert/fleet-kit@v1`.
 
 ## 1. Why Orthogonal Domains + Four Waves
 
@@ -71,7 +71,7 @@ Add an optional `domain_topology` block to `.fleet-kit.json`:
 
 ## 3. CLI Reference
 
-Invoke via `fleet-domain-topology` (when symlinked onto `PATH`) or `node <fleet-kit>/packages/policy-gate/domain-topology.mjs`:
+Invoke via `fleet-domain-topology` (when installed on `PATH`) or `python3 <fleet-kit>/packages/fleet_core/domain_topology.py`:
 
 ```bash
 # Verify schema and 100% disjoint full-tree coverage
@@ -91,7 +91,7 @@ fleet-domain-topology --enforce --base origin/main --allow P1 --allow-serial
 
 ## 4. Zero-Prompt Silent Autopilot (`SessionStart` Hook)
 
-To make routing completely invisible to developers — so agents automatically classify plain-language requests into `single-session` vs `four-wave` without asking users to run commands or invoke `/swarm` — wire `packages/policy-gate/domain-topology-hook.mjs` as a `SessionStart` hook:
+To make routing completely invisible to developers — so agents automatically classify plain-language requests into `single-session` vs `four-wave` without asking users to run commands or invoke `/swarm` — wire `packages/fleet_core/domain_hook.py` as a `SessionStart` hook:
 
 ```bash
 # Antigravity (agy) SessionStart hook
@@ -117,7 +117,7 @@ The hook reads the session payload without blocking on stdin EOF, walks up to ea
 
 ## 6. CI Sharding & Preemptive PR Merge Protocol (`ci_gate`, ADR 0017)
 
-Orthogonal domains isolate **Git write scopes**, not necessarily acyclic runtime import graphs. To match four-wave parallel development throughput without weakening default-branch regression guarantees, `.fleet-kit.json` supports an opt-in `ci_gate` block powered by `packages/policy-gate/ci-gate.mjs` (`fleet-ci-gate`) and three Composite Actions (`actions/ci-plan@v1`, `actions/ci-shard@v1`, `actions/ci-verify@v1`):
+Orthogonal domains isolate **Git write scopes**, not necessarily acyclic runtime import graphs. To match four-wave parallel development throughput without weakening default-branch regression guarantees, `.fleet-kit.json` supports an opt-in `ci_gate` block powered by `packages/fleet_core/ci_gate.py` (`fleet-ci-gate`) and three Composite Actions (`actions/ci-plan@v1`, `actions/ci-shard@v1`, `actions/ci-verify@v1`):
 
 1. **Three-dot merge-base planning (`actions/ci-plan@v1`)**: Computes `git diff --name-only --no-renames <merge-base> <head>` across `pull_request` and `merge_group` events so unrelated commits on `main` never falsely escalate documentation PRs (`docs_globs`) or activate unrelated heavy `routes`. Missing/shallow refs, empty diffs, or zero matched `docs_test_pattern` files fail closed to `tier=full`.
 2. **LPT horizontal sharding (`actions/ci-shard@v1`)**: Deterministically balances test files across `N` parallel runners (`100%` union completeness, `0` overlaps) using configured `weights` and file-size fallback while running packaging/frontend jobs in parallel.

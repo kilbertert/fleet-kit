@@ -5,7 +5,7 @@
 - llmdoc 路径耦合与漂移告警（可选，无 llmdoc 时自动降级跳过）
 - docs/validation 不可达回执 GC（可选）
 - 带日期历史文档（如 *-2026-07-16.md）超期失鲜扫描（可选）
-- 日落条款（temporary + expires_after）、复核周期（last_reviewed + review_cycle_days）与删路径幽灵引用检测
+- 日落条款、复核周期与删路径幽灵引用检测
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from typing import Any
 
 import yaml
 
-from fleet_doc_gc.config import load_policy
-from fleet_doc_gc.matcher import path_matches
+from .config import load_policy
+from .matcher import path_matches
 
 ADR_FILENAME_RE = re.compile(r"^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 INLINE_STATUS_RE = re.compile(r"^(?:\*\*)?(?:Status|状态)(?:\*\*)?\s*[:：]\s*(.+)$", re.I)
@@ -100,7 +100,10 @@ def _classify_inline_status(raw: str) -> str:
         )
     ):
         return "superseded"
-    if any(k in lower for k in ("deprecated", "已废止", "废弃", "已退役", "retired", "已反转", "reversed")):
+    if any(
+        k in lower
+        for k in ("deprecated", "已废止", "废弃", "已退役", "retired", "已反转", "reversed")
+    ):
         return "deprecated"
     if any(k in lower for k in ("withdrawn", "撤回")):
         return "withdrawn"
@@ -131,7 +134,9 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
                 fm = loaded
             body_lines = lines[end_idx + 1 :]
 
-    title = next((line.strip().lstrip("# ").strip() for line in body_lines if line.startswith("# ")), "")
+    title = next(
+        (line.strip().lstrip("# ").strip() for line in body_lines if line.startswith("# ")), ""
+    )
     inline_status: str | None = None
     for line in body_lines[:30]:
         m = INLINE_STATUS_RE.match(line.strip())
@@ -163,13 +168,17 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
     supersedes = [n for item in supersedes_raw if (n := _normalize_adr_number(item)) is not None]
 
     superseded_by_raw = fm.get("superseded_by")
-    superseded_by = _normalize_adr_number(superseded_by_raw) if superseded_by_raw is not None else None
+    superseded_by = (
+        _normalize_adr_number(superseded_by_raw) if superseded_by_raw is not None else None
+    )
 
     expires_after = parse_iso_date(fm.get("expires_after"))
     last_reviewed = parse_iso_date(fm.get("last_reviewed"))
     review_cycle_raw = fm.get("review_cycle_days")
     review_cycle_days = (
-        int(review_cycle_raw) if isinstance(review_cycle_raw, int) and review_cycle_raw > 0 else None
+        int(review_cycle_raw)
+        if isinstance(review_cycle_raw, int) and review_cycle_raw > 0
+        else None
     )
 
     return {
@@ -183,7 +192,9 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
         "last_reviewed": last_reviewed,
         "review_cycle_days": review_cycle_days,
         "hold": bool(fm.get("hold", False)),
-        "code_paths": (fm.get("code") or {}).get("paths", []) if isinstance(fm.get("code"), dict) else [],
+        "code_paths": (fm.get("code") or {}).get("paths", [])
+        if isinstance(fm.get("code"), dict)
+        else [],
     }
 
 
@@ -209,7 +220,9 @@ def _is_in_archive(rel: str, policy: dict[str, Any]) -> bool:
     return bool(in_repo_dir) and (rel == in_repo_dir or rel.startswith(in_repo_dir + "/"))
 
 
-def find_broken_adr_links(root: Path, rel_paths: list[str], policy: dict[str, Any]) -> list[dict[str, str]]:
+def find_broken_adr_links(
+    root: Path, rel_paths: list[str], policy: dict[str, Any]
+) -> list[dict[str, str]]:
     if not policy["modules"]["adr"]["enabled"]:
         return []
     broken: list[dict[str, str]] = []
@@ -239,7 +252,7 @@ def find_broken_adr_links(root: Path, rel_paths: list[str], policy: dict[str, An
 
 
 def _indexed_adr_filenames(root: Path, policy: dict[str, Any]) -> set[str] | None:
-    """返回 ADR 索引中登记的文件名集合；若未配置索引文件或文件不存在，返回 None 表示不启用索引强制。"""
+    """返回已登记 ADR 文件名；未配置索引或文件不存在时返回 None。"""
     index_rel = policy["modules"]["adr"]["index"]
     if not index_rel:
         return None
@@ -308,7 +321,10 @@ def _llmdoc_drift_report(root: Path, policy: dict[str, Any]) -> list[dict[str, A
         entry = meta_docs.get(rel_in_llmdoc, {})
         validated_rev = entry.get("validatedRevision") if isinstance(entry, dict) else None
         effective_rev = None
-        if validated_rev and try_git(root, "cat-file", "-e", f"{validated_rev}^{{commit}}") is not None:
+        if (
+            validated_rev
+            and try_git(root, "cat-file", "-e", f"{validated_rev}^{{commit}}") is not None
+        ):
             effective_rev = validated_rev
         else:
             fallback = try_git(root, "log", "-1", "--format=%H", "--", rel_full)
@@ -319,13 +335,17 @@ def _llmdoc_drift_report(root: Path, policy: dict[str, Any]) -> list[dict[str, A
         changed_sources: list[str] = []
         if effective_rev and patterns:
             diff_out = (
-                try_git(root, "diff", "--name-only", "--no-renames", "-z", f"{effective_rev}..HEAD") or ""
+                try_git(root, "diff", "--name-only", "--no-renames", "-z", f"{effective_rev}..HEAD")
+                or ""
             )
             changed = [p for p in diff_out.split("\0") if p]
             matched = sorted({p for p in changed for pat in patterns if path_matches(p, pat)})
             changed_sources = matched
             if matched:
-                log_out = try_git(root, "log", "--format=%H", f"{effective_rev}..HEAD", "--", *matched) or ""
+                log_out = (
+                    try_git(root, "log", "--format=%H", f"{effective_rev}..HEAD", "--", *matched)
+                    or ""
+                )
                 drift_commits = len([line for line in log_out.splitlines() if line.strip()])
 
         if missing_paths or drift_commits >= drift_threshold:
@@ -341,7 +361,9 @@ def _llmdoc_drift_report(root: Path, policy: dict[str, Any]) -> list[dict[str, A
     return results
 
 
-def _collect_gc_root_files(root: Path, gc_roots: list[str], active_adr_paths: list[str]) -> list[str]:
+def _collect_gc_root_files(
+    root: Path, gc_roots: list[str], active_adr_paths: list[str]
+) -> list[str]:
     files: set[str] = set(active_adr_paths)
     tracked = set(_tracked_files(root))
     for entry in gc_roots:
@@ -354,7 +376,9 @@ def _collect_gc_root_files(root: Path, gc_roots: list[str], active_adr_paths: li
     return sorted(files)
 
 
-def _reachable_docs_under_prefix(root: Path, gc_root_files: list[str], target_prefix: str) -> set[str]:
+def _reachable_docs_under_prefix(
+    root: Path, gc_root_files: list[str], target_prefix: str
+) -> set[str]:
     """从 GC Roots 出发，经相对 Markdown 链接与字面引用传递闭包计算目标前缀下的可达文档。"""
     prefix = target_prefix.rstrip("/") + "/"
     reachable: set[str] = set()
@@ -377,10 +401,16 @@ def _reachable_docs_under_prefix(root: Path, gc_root_files: list[str], target_pr
             if not path_part:
                 continue
             try:
-                rel_target = (path.parent / path_part).resolve().relative_to(root_resolved).as_posix()
+                rel_target = (
+                    (path.parent / path_part).resolve().relative_to(root_resolved).as_posix()
+                )
             except ValueError:
                 continue
-            if rel_target.startswith(prefix) and rel_target.endswith(".md") and rel_target not in reachable:
+            if (
+                rel_target.startswith(prefix)
+                and rel_target.endswith(".md")
+                and rel_target not in reachable
+            ):
                 reachable.add(rel_target)
                 queue.append(rel_target)
         for fname in mention_re.findall(text):
@@ -478,7 +508,8 @@ def check_pr(
                             "code": "reused_archived_adr_number",
                             "path": rel,
                             "message": (
-                                f"ADR 编号 {num} 已被历史归档占用，严禁复用；请从水位线 {next_num:04d}+ 顺延分配"
+                                f"ADR 编号 {num} 已被历史归档占用，"
+                                f"严禁复用；请从水位线 {next_num:04d}+ 顺延分配"
                             ),
                         }
                     )
@@ -522,7 +553,8 @@ def check_pr(
                     "code": "missing_sunset_date",
                     "path": rel,
                     "message": (
-                        "文档声明了 `status: temporary`，但缺少合法的日落条款 `expires_after: YYYY-MM-DD`"
+                        "文档声明了 `status: temporary`，"
+                        "但缺少合法的日落条款 `expires_after: YYYY-MM-DD`"
                     ),
                 }
             )
@@ -533,7 +565,9 @@ def check_pr(
             for target_num in meta["supersedes"]:
                 for target_name in current_adrs_by_num.get(target_num, []):
                     target_path = adr_dir / target_name
-                    target_meta = parse_doc_metadata(target_path.read_text(encoding="utf-8", errors="ignore"))
+                    target_meta = parse_doc_metadata(
+                        target_path.read_text(encoding="utf-8", errors="ignore")
+                    )
                     target_is_superseded = target_meta["status"] == "superseded"
                     links_back = src_num is not None and (
                         target_meta["superseded_by"] == src_num
@@ -638,14 +672,17 @@ def check_pr(
                     "code": "llmdoc_affected",
                     "affected": llmdoc_impact["affected"],
                     "message": (
-                        f"本次改动涉及 {affected_count} 篇 `{llmdoc_cfg['dir']}` 文档映射路径，合入前请核对是否需同步更新"
+                        f"本次改动涉及 {affected_count} 篇 `{llmdoc_cfg['dir']}`"
+                        " 文档映射路径，合入前请核对是否需同步更新"
                     ),
                 }
             )
         for doc in sorted(llmdoc_dir.rglob("*.mdx")):
             meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
             missing = sorted(
-                p for p in meta["code_paths"] if isinstance(p, str) and not _pattern_exists_in_repo(root, p)
+                p
+                for p in meta["code_paths"]
+                if isinstance(p, str) and not _pattern_exists_in_repo(root, p)
             )
             if missing:
                 doc_rel = doc.relative_to(root).as_posix()
@@ -654,7 +691,9 @@ def check_pr(
                         "code": "llmdoc_missing_code_path",
                         "path": doc_rel,
                         "missing_paths": missing,
-                        "message": f"`{doc_rel}` 的 `code.paths` 引用了不存在的路径: {', '.join(missing)}",
+                        "message": (
+                            f"`{doc_rel}` 的 `code.paths` 引用了不存在的路径: {', '.join(missing)}"
+                        ),
                     }
                 )
 
@@ -721,7 +760,11 @@ def audit_repo(
                     tombstone_adrs_ready.append(rec)
             else:
                 active_adr_paths.append(rel)
-                if indexed_adrs is not None and meta["status"] != "draft" and p.name not in indexed_adrs:
+                if (
+                    indexed_adrs is not None
+                    and meta["status"] != "draft"
+                    and p.name not in indexed_adrs
+                ):
                     unindexed_active_adrs.append(rel)
 
     # 2) Universal sunset & review-cycle scan across configured doc prefixes + root files
@@ -832,19 +875,25 @@ def audit_repo(
     bloat_reasons: list[str] = []
     if adr_cfg["enabled"] and len(tombstone_adrs_ready) >= int(thresholds["bloat_tombstone_adrs"]):
         bloat_reasons.append(
-            f"墓碑 ADR 冷静期满数 ({len(tombstone_adrs_ready)}) >= 阈值 ({thresholds['bloat_tombstone_adrs']})"
+            f"墓碑 ADR 冷静期满数 ({len(tombstone_adrs_ready)})"
+            f" >= 阈值 ({thresholds['bloat_tombstone_adrs']})"
         )
     if adr_cfg["enabled"] and len(active_adr_paths) >= int(thresholds["bloat_active_adrs"]):
         bloat_reasons.append(
-            f"主仓现行 ADR 总数 ({len(active_adr_paths)}) >= 阈值 ({thresholds['bloat_active_adrs']})"
+            f"主仓现行 ADR 总数 ({len(active_adr_paths)})"
+            f" >= 阈值 ({thresholds['bloat_active_adrs']})"
         )
-    if val_cfg["enabled"] and len(unreachable_receipts_ready) >= int(thresholds["bloat_unreachable_receipts"]):
+    if val_cfg["enabled"] and len(unreachable_receipts_ready) >= int(
+        thresholds["bloat_unreachable_receipts"]
+    ):
         bloat_reasons.append(
-            f"GC 不可达旧回执数 ({len(unreachable_receipts_ready)}) >= 阈值 ({thresholds['bloat_unreachable_receipts']})"
+            f"GC 不可达旧回执数 ({len(unreachable_receipts_ready)})"
+            f" >= 阈值 ({thresholds['bloat_unreachable_receipts']})"
         )
     if dated_cfg["enabled"] and len(stale_dated_docs) >= int(thresholds["bloat_stale_dated_docs"]):
         bloat_reasons.append(
-            f"超期带日期文档数 ({len(stale_dated_docs)}) >= 阈值 ({thresholds['bloat_stale_dated_docs']})"
+            f"超期带日期文档数 ({len(stale_dated_docs)})"
+            f" >= 阈值 ({thresholds['bloat_stale_dated_docs']})"
         )
     if expired_docs:
         bloat_reasons.append(f"存在 {len(expired_docs)} 份已过日落期（expires_after）的临时文档")
@@ -909,7 +958,8 @@ def render_pr_markdown(data: dict[str, Any]) -> str:
     lines = ["### 文档生命周期检查（`fleet-kit` Doc-GC `check-pr`）", ""]
     status_label = "通过" if data["passed"] else "存在阻断错误"
     lines.append(
-        f"- **结果**：{status_label}（阻断项 `{len(data['errors'])}`，提醒项 `{len(data['advisories'])}`）"
+        f"- **结果**：{status_label}（阻断项 `{len(data['errors'])}`"
+        f"，提醒项 `{len(data['advisories'])}`）"
     )
     lines.append(f"- **范围**：`{data['base_sha'][:8]}..{data['head_sha'][:8]}`")
     if data["errors"]:
@@ -941,8 +991,14 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
     ]
     if mods["adr"]:
         lines.append(f"| 主仓现行 ADR | {c['active_adrs']} |")
-        lines.append(f"| 墓碑 ADR（已过冷静期 / 全部） | {c['tombstone_adrs_ready']} / {c['tombstone_adrs_total']} |")
-        lines.append(f"| ADR 相对断链 / 未入索引现行 ADR | {c['broken_adr_links']} / {c['unindexed_active_adrs']} |")
+        lines.append(
+            f"| 墓碑 ADR（已过冷静期 / 全部） | {c['tombstone_adrs_ready']}"
+            f" / {c['tombstone_adrs_total']} |"
+        )
+        lines.append(
+            f"| ADR 相对断链 / 未入索引现行 ADR | {c['broken_adr_links']}"
+            f" / {c['unindexed_active_adrs']} |"
+        )
     lines.append(f"| 日落到期临时文档 | {c['expired_docs']} |")
     lines.append(f"| 复核超期文档 | {c['stale_reviews']} |")
     if mods["llmdoc"]:
@@ -969,14 +1025,16 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
         lines.extend(["", "### 已过日落期（`expires_after`）的临时文档"])
         for item in data["expired_docs"]:
             lines.append(
-                f"- `{item['path']}`（到期日 {item['expires_after']}，超期 {item['overdue_days']} 天）"
+                f"- `{item['path']}`（到期日 {item['expires_after']}"
+                f"，超期 {item['overdue_days']} 天）"
             )
 
     if data["stale_reviews"]:
         lines.extend(["", "### 复核超期文档（`last_reviewed`）"])
         for item in data["stale_reviews"]:
             lines.append(
-                f"- `{item['path']}`（上次复核 {item['last_reviewed']}，距今 {item['age_days']} 天 / 周期 {item['review_cycle_days']} 天）"
+                f"- `{item['path']}`（上次复核 {item['last_reviewed']}"
+                f"，距今 {item['age_days']} 天 / 周期 {item['review_cycle_days']} 天）"
             )
 
     if data["llmdoc_drift"]:
@@ -987,7 +1045,9 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
                 if item["missing_code_paths"]
                 else ""
             )
-            lines.append(f"- `{item['document']}`（关联提交漂移 {item['drift_commits']} 次{extra}）")
+            lines.append(
+                f"- `{item['document']}`（关联提交漂移 {item['drift_commits']} 次{extra}）"
+            )
 
     if data["unreachable_receipts_ready"]:
         lines.extend(["", "### GC 不可达旧验收回执（冷静期满）"])
@@ -995,14 +1055,16 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
             lines.append(f"- `{item['path']}`（已静置 {item['age_days']} 天）")
         if len(data["unreachable_receipts_ready"]) > 50:
             lines.append(
-                f"- … 其余 {len(data['unreachable_receipts_ready']) - 50} 份请通过 `--format json` 查看"
+                f"- … 其余 {len(data['unreachable_receipts_ready']) - 50}"
+                " 份请通过 `--format json` 查看"
             )
 
     if data["stale_dated_docs"]:
         lines.extend(["", "### 超期带日期文档候选"])
         for item in data["stale_dated_docs"][:50]:
             lines.append(
-                f"- `{item['path']}`（文档日期 {item['filename_date']}，已静置 {item['age_days']} 天）"
+                f"- `{item['path']}`（文档日期 {item['filename_date']}"
+                f"，已静置 {item['age_days']} 天）"
             )
 
     if data["broken_adr_links"]:
@@ -1024,8 +1086,10 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
                 "cat <<'EOF' > /tmp/doc-archive-candidates.txt",
                 *data["archive_candidates"],
                 "EOF",
-                'uvx --from "git+https://github.com/kilbertert/fleet-kit.git@v1#subdirectory=packages/doc-gc" doc-gc archive \\',
-                '  --paths-file /tmp/doc-archive-candidates.txt --reason "周期性文档减债归档" --dry-run',
+                'uvx --from "git+https://github.com/kilbertert/fleet-kit.git@v1#subdirectory=packages/doc-gc"'
+                " doc-gc archive \\",
+                "  --paths-file /tmp/doc-archive-candidates.txt"
+                ' --reason "周期性文档减债归档" --dry-run',
                 "```",
             ]
         )

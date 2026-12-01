@@ -2,38 +2,24 @@
 status: accepted
 ---
 
-# Opt-in Orthogonal Domain Topology and Write-Scope Gate
+# 0016：拓扑按需声明，写集在工作树中锁定
 
 ## Context
 
-When multiple coding agents or developers refactor or deliver features concurrently in separate Git worktrees on the same repository, non-orthogonal partitions (mixing business streams, third-party vendor adapters, and release activities as peer buckets) and shared single-writer index files (`VERSION`, changelog/release notes, ADR indexes) produce severe write-set collisions, rebase churn, and duplicated architectural work.
-
-At the same time, copying a bespoke domain-checking script into every repository would reintroduce template drift — the exact failure mode retired by [ADR 0015](0015-fleet-kit-zero-copy-deterministic-governance.md).
+并行修改最容易冲突的往往是共享契约、版本号和索引，而不是业务实现本身。仅按功能名称切分工作，不能说明这些路径该由谁写。
 
 ## Decision
 
-1. Extend the optional `.fleet-kit.json` contract (`fleet.config/v1`, backward compatible) with an opt-in `domain_topology` object declaring:
-   - `domains`: orthogonal ownership domains (`role` in `kernel | stream | platform | verifier`), each with `summary`, `globs`, optional `exclude`, and optional default `verify` commands;
-   - `kernel_domains` & `verifier_domains` (defaulting from `role`);
-   - `serial_paths`: single-writer or index hotspot files that parallel feature workers must not touch concurrently;
-   - `require_full_coverage` (default `true`): asserts every tracked file in `git ls-files` belongs to **exactly one** domain (`0` unmapped orphans, `0` multi-domain overlaps).
-2. Add `packages/policy-gate/domain-topology.mjs` (zero-dependency Node 22 ESM CLI) with four deterministic modes:
-   - `--self-check`: schema validation + full-tree disjoint coverage assertion (fail-closed);
-   - `--summary`: renders a Markdown ownership table directly from `.fleet-kit.json`;
-   - `--classify`: maps changed paths to touched domains, kernel contract impact, serial hotspots, and recommended dispatch mode (`single-session` vs `four-wave`) — purely informational (exit `0`);
-   - `--enforce --allow <domains> [--allow-serial]`: fail-closed write-scope guard for parallel multi-agent worktrees before commit/accept.
-3. Integrate `domain-topology.mjs` into `packages/policy-gate/policy-gate.mjs` (`actions/policy-gate@v1`):
-   - When `domain_topology` is absent, skip cleanly (exit `0`) for full backward compatibility.
-   - When `domain_topology` is present, run `--self-check` (fail-closed) and, on PR diffs (`--base`), run `--classify --committed-only` as an informational routing report.
-4. Publish repo-agnostic guidance (`docs/DOMAIN-DISPATCH.md`), a reusable agent skill (`skills/domain-dispatch/SKILL.md`), and a fail-open `SessionStart` hook adapter (`packages/policy-gate/domain-topology-hook.mjs` supporting `agy`, `claude`, and `codex`) so agents silently classify requests and orchestrate single-session vs four-wave delivery (`Kernel Contract -> Parallel Disjoint Worktrees -> Context-Isolated IV&V Verifier -> Serial Release`) without manual user commands.
+在 `.fleet-kit.json` 中按需声明 `domain_topology`。每个域用 globs 和可选排除项定义路径，用 kernel、stream、platform、verifier 区分职责。开启 `require_full_coverage` 时，每个跟踪文件必须恰好归属一个域；`serial_paths` 标出只能串行修改的热点。
+
+`packages/fleet_core/domain_topology.py --self-check` 检查声明；策略门禁在没有拓扑时跳过该项。`--classify` 解释变更涉及的域，不禁止跨域 PR；并行工作树使用 `--enforce --allow` 拒绝越界写入。SessionStart 适配器提供上下文，不能代替硬检查。
+
+按 `skills/domain-dispatch/SKILL.md` 先稳定共享契约，再并行处理互不重叠的写集；独立验证后由一人串行办理发布。单会话修复不必经过四波派单。
 
 ## Alternatives Considered
 
-- **Copy a per-repository Python domain checker into each consumer's `tools/` directory**: Strongest case is complete per-repo customizability without waiting on a shared tool release. Rejected because copying deterministic governance scripts into every consumer repo recreates template drift across the fleet and violates the zero-copy thin-shell contract established in ADR 0015.
-- **Make `--enforce` a mandatory blocking GitHub CI gate limiting every PR to one domain**: Strongest case is mechanically preventing all cross-domain edits in CI. Rejected because small, legitimate two-domain fixes and coordinated kernel-plus-adapter PRs would constantly need waivers, causing engineers to weaken or ignore the gate. Keeping `--self-check` blocking in CI while making `--enforce` an explicit worker-level write-scope lock preserves both strict parallel safety and low-friction single-PR delivery.
-- **Build a stateful multi-agent workflow orchestrator daemon inside `fleet-kit`**: Strongest case is centralized task state and automated wave transitions. Rejected because `fleet-kit` is strictly a 100% deterministic Layer 2 governance suite (ADR 0015); orchestration belongs to interactive agent harnesses and native Git worktree workflows.
+要求每个 PR 只改一个域，会拆散必须同步变更的接口和调用者。为每个仓库复制专用检查器则重新引入版本漂移。把所有权保留在配置中，可以共用检查器而不统一业务目录。
 
 ## Consequences
 
-- **Easier**: Any repository in the fleet can adopt orthogonal domain ownership, orphan-free coverage enforcement, and parallel worker write-scope locking by adding one declarative `domain_topology` block to `.fleet-kit.json` with zero copied scripts.
-- **Harder / Capped**: Repositories that enable `require_full_coverage: true` must map every new top-level file or directory to an owning domain in `.fleet-kit.json` within the same PR; `--self-check` fails closed until ownership is assigned.
+并行作者可以在提交前收到具体越界路径。采用完整覆盖的仓库必须随新增文件更新归属；修改串行索引需由整合者协调。写集互斥不证明运行时依赖互不相交。

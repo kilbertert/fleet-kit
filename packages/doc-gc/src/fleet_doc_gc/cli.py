@@ -10,8 +10,8 @@ from pathlib import Path
 
 import yaml
 
-from fleet_doc_gc.archive import apply_archive, plan_archive
-from fleet_doc_gc.lifecycle import (
+from .archive import apply_archive, plan_archive
+from .lifecycle import (
     audit_repo,
     check_pr,
     git,
@@ -52,7 +52,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_arch = sub.add_parser("archive", help="一键文档冷归档（默认只读 --dry-run）")
     p_arch.add_argument("--paths-file", help="每行一个相对路径的候选归档清单文件")
-    p_arch.add_argument("--path", action="append", default=[], help="单个候选相对路径（可重复传入）")
+    p_arch.add_argument(
+        "--path", action="append", default=[], help="单个候选相对路径（可重复传入）"
+    )
     p_arch.add_argument("--reason", required=True, help="本次归档原因（写入批次元数据）")
     p_arch.add_argument("--archive-repo-url", help="覆盖外置归档仓 Git URL 或本地 bare 仓路径")
     p_arch.add_argument("--batch-label", help="覆盖归档批次标识（默认 doc-gc-YYYY-MM-DD）")
@@ -109,18 +111,34 @@ def main(argv: list[str] | None = None) -> int:
         if args.format == "json":
             print(json.dumps(result, ensure_ascii=False, indent=2))
         elif result["mode"] == "dry-run":
-            print(f"[DRY-RUN] 候选 {result['candidate_count']} 份（{result['total_bytes'] / 1024:.1f} KB）")
+            print(
+                f"[DRY-RUN] 候选 {result['candidate_count']}"
+                f" 份（{result['total_bytes'] / 1024:.1f} KB）"
+            )
             print(f"  归档模式: {result['archive_mode']} → {result['archive_target']}")
             print(f"  待冻结 ADR 编号: {result['adr_numbers_to_freeze']}")
-            print(f"  需自动改链文件 ({len(result['files_to_relink'])}): {result['files_to_relink']}")
+            print(
+                f"  需自动改链文件 ({len(result['files_to_relink'])}): {result['files_to_relink']}"
+            )
         else:
             print(
                 f"[APPLIED] 已归档 {result['archived_count']} 份至 "
                 f"{result['archive_mode']}:{result['archive_target']}"
             )
-            print(f"  改链文件: {len(result['relinked_files'])}，索引已更新: {result['adr_index_updated']}")
+            print(
+                f"  改链文件: {len(result['relinked_files'])}"
+                f"，索引已更新: {result['adr_index_updated']}"
+            )
         return 0
-    except (subprocess.CalledProcessError, OSError, ValueError, RuntimeError, KeyError, TypeError, yaml.YAMLError) as exc:
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        TypeError,
+        yaml.YAMLError,
+    ) as exc:
         print(f"doc-gc 执行失败: {exc}", file=sys.stderr)
         return 2 if args.command in {"check-pr", "audit"} else 1
 

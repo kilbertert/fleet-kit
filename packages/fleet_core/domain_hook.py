@@ -1,4 +1,4 @@
-"""SessionStart adapter: project only bounded, validated topology tokens into context."""
+"""Portable L0 SessionStart topology hook superseding domain-topology-hook.mjs."""
 
 if __name__ == "__main__" and not __package__:
     import sys
@@ -19,7 +19,7 @@ from pathlib import Path
 from .config import DOMAIN_ID_RE, VALID_ROLES
 
 SAFE_PATH = re.compile(r"[A-Za-z0-9._/@*?-]{1,120}")
-SAFE_ROOT = re.compile(r"/[A-Za-z0-9._/+@-]*")
+SAFE_ROOT = re.compile(r"/[^\x00-\x1f\"`$;|&<>\\]*")
 DEFAULT = ".fleet-kit.json"
 
 
@@ -29,19 +29,27 @@ def _payload():
     fd = sys.stdin.fileno()
     deadline = time.monotonic() + 0.250
     data = bytearray()
-    while len(data) < 1024 * 1024:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
-            break
-        chunk = os.read(fd, min(65536, 1024 * 1024 - len(data)))
-        if not chunk:
-            break
-        data.extend(chunk)
-        try:
-            value = json.loads(data)
-        except (UnicodeError, ValueError):
-            continue
-        return value if isinstance(value, dict) else {}
+    orig = os.get_blocking(fd)
+    try:
+        os.set_blocking(fd, False)
+        while len(data) < 1024 * 1024:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                break
+            try:
+                chunk = os.read(fd, min(65536, 1024 * 1024 - len(data)))
+            except (BlockingIOError, InterruptedError):
+                continue
+            if not chunk:
+                break
+            data.extend(chunk)
+            try:
+                value = json.loads(data)
+            except (UnicodeError, ValueError):
+                continue
+            return value if isinstance(value, dict) else {}
+    finally:
+        os.set_blocking(fd, orig)
     return {}
 
 

@@ -43,6 +43,19 @@ class KernelTest(unittest.TestCase):
             )
             self.assertIn("all checks passed", run("policy_gate", "--all"))
             self.assertIn("adr check ok", run("adr_check", "--all"))
+            check = (
+                "repo_hygiene",
+                "check-closed-branch",
+                "--expected-sha",
+                "abc",
+                "--current-sha",
+                "abc",
+                "--json",
+                "--branch",
+            )
+            self.assertFalse(json.loads(run(*check, "topic"))["delete"])
+            self.assertFalse(json.loads(run(*check, "release", "--open-count", "0"))["delete"])
+            self.assertTrue(json.loads(run(*check, "topic", "--open-count", "0"))["delete"])
             config["schema"] = "unknown"
             (root / ".fleet-kit.json").write_text(json.dumps(config))
             with self.assertRaises(subprocess.CalledProcessError):

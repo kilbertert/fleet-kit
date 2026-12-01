@@ -71,7 +71,7 @@ Add an optional `domain_topology` block to `.fleet-kit.json`:
 
 ## 3. CLI Reference
 
-Invoke via `fleet-domain-topology` (when installed on `PATH`) or `python3 <fleet-kit>/packages/fleet_core/domain_topology.py`:
+Invoke via `fleet-domain-topology` or `tp-domain-topology` (when installed on `PATH`) or `python3 <fleet-kit>/packages/fleet_core/domain_topology.py`:
 
 ```bash
 # Verify schema and 100% disjoint full-tree coverage

@@ -1,5 +1,7 @@
 # fleet-kit
 
+> **Read-only GitHub Actions mirror (@v1).** Machine-projected from the upstream L0 governance kernel. Never hand-edit this repository; make changes upstream and regenerate the mirror.
+
 给已有仓库接入一项确定性门禁，不必接管它的 CI。消费仓保留自己的测试、工作流和必需检查名；用 `.fleet-kit.json` 声明规则，在现有 job 中调用 `kilbertert/fleet-kit/actions/policy-gate@v1`。本仓是只读分发产物，修复从源仓单向投影。
 
 | 想解决的问题 | 选用的入口 |

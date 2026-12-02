@@ -19,31 +19,39 @@ Use this procedure **silently and autonomously** on any coding, refactoring, or 
    - If absent and the user explicitly asks to onboard the repository, design four orthogonal roles (`kernel`, `stream`, `platform`, `verifier`) plus `serial_paths` following the dispatch guide (`docs/domain-dispatch.md` upstream, `docs/DOMAIN-DISPATCH.md` in the mirror), add `domain_topology` to `.fleet-kit.json`, and verify `fleet-domain-topology --self-check` reports `0` orphans and `0` overlaps.
 2. **Completion criterion**: every candidate file path maps to a declared domain (`unmapped` is empty); if any new path is unmapped under `require_full_coverage: true`, assign its owner in `.fleet-kit.json` and confirm `fleet-domain-topology --self-check` exits `0`.
 
-## 2. Silently classify single-session vs four-wave dispatch
+## 2. Choose authors by deliverable, verification by risk
 
-Run `fleet-domain-topology --classify --paths "<csv>" --json` (or `--base origin/main --json` on an existing branch) without asking the user:
+Before assigning work, the coordinator inspects the requirement, callers, tests and candidate paths. Ask of each proposed slice: what can it deliver and how can someone accept it without an unfinished sibling? Keep an implementation, its unit tests and the usage notes for the same outcome together. Two folders, layers or agents are not two deliverables. If work shares a state machine or needs another slice to function, keep one author unless a compatible prerequisite is first landed.
 
-- **Single-session (`dispatch_mode = single-session`)**:
-  - Changes stay within one non-verifier domain and do not alter downstream `kernel` contracts.
-  - Execute directly in one session and one task branch, shipping code and co-located unit tests together. Do **not** split into parallel worktrees.
-  - Before final merge on external API, auth, or runtime-contract changes, silently run Step 4 (context-isolated verifier subagent).
-- **Four-wave (`dispatch_mode = four-wave`)**:
-  - Changes span two or more non-verifier domains, or alter a `kernel` contract consumed by downstream `stream`/`platform` domains.
-  - Autonomously orchestrate Step 3 behind the scenes using native worktree and subagent delegation tools (do **not** wait for the user to invoke `/swarm`; if `/swarm` is already active, coordinate through it).
+Use the existing classifier with the task plan on stdin. Set both booleans from evidence: `high_risk` includes external API, authentication and runtime/security boundaries; `kernel_contract` means a downstream kernel contract changes. Resolve uncertainty before dispatch (retain independent verification when risk is uncertain). The coordinator fills in the plan, not the user:
+
+```sh
+fleet-domain-topology --classify --paths 'src/feature/summary.py,docs/summary.md' --plan-json - --json <<'PLAN'
+{"high_risk":false,"kernel_contract":false,"slices":[]}
+PLAN
+```
+
+Use an empty list for a single combined outcome. For multiple independent outcomes, list each as `{"outcome":"...","acceptance":"...","paths":["..."]}` with exact candidate files. Read the three decisions separately:
+
+- `dispatch_mode=single-session`: one author, one worktree. `four-wave`: assign only the accepted, disjoint slices; `coordinator_paths` stay out of worker scopes.
+- `contract_first=true`: establish and independently verify the compatible contract before dependent implementation, even if there is only one author.
+- `v1_required=true`: obtain fresh-context verification before merge regardless of author count. Earlier path-based obligations still apply.
+
+A bare `--classify` is a compatible **path hint** for CI, not a live assignment. On unsupported flags, invalid input or unknown ownership, do not launch writers from a path hint. Update the CLI or resolve the plan and reclassify. Replan when candidate paths or dependencies change.
 
 ## 3. Execute the four waves
 
 1. **Wave 0 — Freeze `kernel` Design Rules (serial)**:
-   - Land shared interfaces, schemas, or security invariants (`kernel` domains) in a focused PR first and merge to the default branch.
+   - If `contract_first` is true, land the compatible kernel change before its consumers; otherwise reserve the necessary scopes without creating an empty kernel PR.
    - If multiple parallel PRs will add ADRs, reserve distinct ADR numbers up front and defer shared index edits (`serial_paths`) until final rebase.
-   - **Completion criterion**: `kernel` PR merged and local default branch fast-forwarded.
+   - **Completion criterion**: required contracts are available and write scopes are fixed.
 2. **Wave 1 — Parallel Disjoint Worktrees (`stream` / `platform`)**:
-   - Start one isolated Git worktree per disjoint domain.
+   - Start one isolated Git worktree per independently acceptable slice. Give each worker its literal file list and allowed domains; a shared domain is not a shared write scope.
    - Include the domain's co-located unit tests inside the same worker's task (never outsource unit tests to a separate QA worker).
    - Forbid edits to `serial_paths` (such as `VERSION`, release notes, or shared lockfiles) inside parallel feature branches.
    - Before committing or accepting any worker's output, run:
      ```bash
-     fleet-domain-topology --enforce --base origin/main --allow <DOMAIN_ID>
+     fleet-domain-topology --enforce --base origin/main --allow <DOMAINS> --allow-path <FILE>  # repeat --allow-path for each file
      ```
    - **Completion criterion**: `--enforce` exits `0` and the domain's declared `verify` commands pass for every worker.
 3. **Wave 2 — Context-Isolated IV&V Verification (`verifier`)**:
@@ -72,8 +80,8 @@ Minimize serial PR merge latency without weakening deterministic CI or Rulesets:
 1. **Pre-push local fast gate (<15s) before opening a Ready PR**:
    - Run repository formatter/linter, policy/topology checks (`fleet-domain-topology --enforce` / `policy-gate`), and targeted single-worker tests for touched modules (`-n 0` where supported to avoid host-wide multi-worker slot contention).
    - For high-risk changes requiring Step 4 (`V1` context-isolated verifier), complete `V1` verification *before* marking the PR Ready so obvious defects never burn a remote CI round.
-2. **2.5-minute preemptive review & main-sync coalescing**:
-   - Once a PR is Ready, do **not** block blindly on `gh pr checks --watch` until the full CI run completes before inspecting advisory review feedback (`Devin Review`).
-   - Check advisory review arrival around `T ≈ 2–2.5 min` concurrently with CI; if actionable findings exist or `origin/main` has advanced, coalesce the fix + `origin/main` sync into **one** push so `concurrency.cancel-in-progress: true` preempts the in-flight run instead of running 2–4 back-to-back CI cycles.
+2. **Event-first review on the current PR head**:
+   - At Ready, read the current review and check states. On a review notification, triage it immediately; on a required check failure, inspect the failed job immediately. Re-read the head before acting on a delayed or duplicate event. If notifications are unavailable or missed, reconcile both states with a bounded status check; never delay an available result for a timer.
+   - Combine confirmed fixes and a required base update in one checked push. With no change to make, do not push to restart CI. Merge only after review disposition and required deterministic checks on the current candidate.
 3. **Horizontal sharding over coverage cuts**:
    - Never drop cross-domain suites on the final merge gate merely because `domain_topology` isolates write scopes (write-scope domains are not guaranteed to be acyclic runtime import graphs). Use `.fleet-kit.json` `ci_gate` (`actions/ci-{plan,shard,verify}@v1`) for three-dot merge-base tiering + LPT horizontal sharding while preserving 100% aggregated pass/skip floors.

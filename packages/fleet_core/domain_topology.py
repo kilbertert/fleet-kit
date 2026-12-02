@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .config import FleetConfigError, glob_to_regexp, load_fleet_config, normalize_posix
 
@@ -124,6 +124,96 @@ def classify_paths(topo, paths):
     )
 
 
+def _literal_paths(repo, paths):
+    """Require one canonical spelling for each repo-relative file (including new files)."""
+    root = repo.resolve()
+    names = set()
+    for name in paths:
+        path = Path(name)
+        if (
+            not name
+            or path.as_posix() != name
+            or path.is_absolute()
+            or PureWindowsPath(name).drive
+            or name == "."
+            or ".." in path.parts
+            or ".git" in path.parts
+            or any(c in name for c in ("*", "?", "\\", "\x00", "\r", "\n"))
+            or (root / path).is_symlink()
+            or (root / path).is_dir()
+            or (root / path.parent).resolve() != root / path.parent
+        ):
+            raise FleetConfigError("expected a canonical repo-relative file, not a glob or alias")
+        names.add(name)
+    if not names or any(str(parent) in names for name in names for parent in Path(name).parents):
+        raise FleetConfigError("expected distinct file locations, not empty or nested paths")
+    return names
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise FleetConfigError("duplicate JSON field in plan")
+    return obj
+
+
+def _classify_plan(repo, paths, result, raw):
+    candidates = _literal_paths(repo, paths)
+    if result["unmapped"] or result["overlaps"]:
+        raise FleetConfigError("all candidates need exactly one domain owner")
+    try:
+        plan = json.loads(sys.stdin.read() if raw == "-" else raw, object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError as exc:
+        raise FleetConfigError(f"invalid plan JSON: {exc.msg}") from exc
+    if not isinstance(plan, dict) or plan.keys() != {"high_risk", "kernel_contract", "slices"}:
+        raise FleetConfigError("plan requires exactly high_risk, kernel_contract and slices")
+    if not all(type(plan[k]) is bool for k in ("high_risk", "kernel_contract")):
+        raise FleetConfigError("high_risk and kernel_contract must be booleans")
+    if not isinstance(plan["slices"], list):
+        raise FleetConfigError("slices must be an array")
+    if plan["kernel_contract"] and not result["touched_kernel"]:
+        raise FleetConfigError("kernel_contract requires a kernel candidate")
+
+    assigned, outcomes = set(), set()
+    conflict = None
+    for item in plan["slices"]:
+        if not isinstance(item, dict) or item.keys() != {"outcome", "acceptance", "paths"}:
+            raise FleetConfigError("each slice requires exactly outcome, acceptance and paths")
+        if not all(isinstance(item[k], str) and item[k].strip() for k in ("outcome", "acceptance")):
+            raise FleetConfigError("each slice needs a named deliverable and acceptance criterion")
+        files = item["paths"]
+        if (
+            not isinstance(files, list)
+            or not files
+            or not all(isinstance(f, str) and f in candidates for f in files)
+        ):
+            raise FleetConfigError("slice paths must be a nonempty list of literal candidate files")
+        outcome = " ".join(item["outcome"].split()).casefold()
+        if outcome in outcomes:
+            conflict = "duplicate-outcome"
+        elif assigned.intersection(files):
+            conflict = "overlapping-paths"
+        elif set(result["touched_serial"]).intersection(files):
+            conflict = "serial-paths"
+        outcomes.add(outcome)
+        assigned.update(files)
+
+    parallel = len(outcomes) >= 2 and conflict is None
+    return {
+        **result,
+        "dispatch_mode": "four-wave" if parallel else "single-session",
+        "dispatch_reason": conflict or ("independent-slices" if parallel else "single-output"),
+        "contract_first": plan["kernel_contract"],
+        "v1_required": (
+            result["dispatch_mode"] == "four-wave"
+            or parallel
+            or plan["high_risk"]
+            or plan["kernel_contract"]
+        ),
+        "coordinator_paths": sorted(candidates - assigned if parallel else candidates),
+    }
+
+
 def _inventory(topo, repo):
     files = list(filter(None, _git(repo, "ls-files", "-z").split("\0")))
     counts = Counter()
@@ -202,7 +292,13 @@ def _report(result):
         f"kernel={str(result['touched_kernel']).lower()} serial={len(result['touched_serial'])} "
         f"dispatch={result['dispatch_mode']}"
     )
-    if result["kernel_contract_advisory"]:
+    if "dispatch_reason" in result:
+        print(
+            f"  reason={result['dispatch_reason']} v1_required={result['v1_required']} "
+            f"contract_first={result['contract_first']}"
+        )
+        print("  coordinator-only paths: " + (", ".join(result["coordinator_paths"]) or "none"))
+    elif result["kernel_contract_advisory"]:
         print(
             "  advisory: kernel domain touched; if downstream contracts/schemas change, "
             "merge this PR first as Wave 0 before parallel waves"
@@ -226,15 +322,27 @@ def main(argv=None) -> int:
         modes.add_argument("--" + mode, action="store_true")
     p.add_argument("--repo", type=Path, default=Path(os.getenv("FLEET_REPO_ROOT", ".")))
     p.add_argument("--config", default=".fleet-kit.json")
+    p.add_argument(
+        "--plan-json", help="classify using coordinator-supplied slice evidence (- for stdin)"
+    )
+    p.add_argument(
+        "--allow-path",
+        action="append",
+        help="also restrict real writes to this literal file (repeatable)",
+    )
     for key in ("base", "allow", "paths"):
         p.add_argument("--" + key, nargs="?", const="")
     for key in ("committed-only", "allow-serial", "json"):
         p.add_argument("--" + key, action="store_true")
     try:
         a = p.parse_args(argv)
+        if a.plan_json is not None and not a.classify:
+            raise FleetConfigError("--plan-json requires --classify")
+        if a.allow_path and (not a.enforce or a.paths is not None or a.committed_only):
+            raise FleetConfigError("--allow-path requires --enforce on the complete Git change set")
         topo = load_fleet_config(a.repo, a.config).get("domain_topology")
         if topo is None:
-            if a.enforce or a.summary:
+            if a.enforce or a.summary or a.plan_json is not None:
                 raise FleetConfigError(f'"domain_topology" is not configured in {a.config}')
             print(f"domain-topology: skipped (no domain_topology in {a.config})")
         elif a.self_check:
@@ -256,6 +364,11 @@ def main(argv=None) -> int:
             )
             if a.enforce:
                 errors = enforce_write_scope(topo, paths, allow, a.allow_serial)
+                if a.allow_path:
+                    allowed = _literal_paths(a.repo, a.allow_path)
+                    errors.extend(
+                        f"path outside assigned slice: {p}" for p in sorted(set(paths) - allowed)
+                    )
                 if errors:
                     raise FleetConfigError(
                         f"enforce failed with {len(errors)} violation(s):\n  - "
@@ -267,6 +380,8 @@ def main(argv=None) -> int:
                 )
             else:
                 result = classify_paths(topo, paths)
+                if a.plan_json is not None:
+                    result = _classify_plan(a.repo, paths, result, a.plan_json)
                 if a.json:
                     print(json.dumps(result, ensure_ascii=False, indent=2))
                 else:

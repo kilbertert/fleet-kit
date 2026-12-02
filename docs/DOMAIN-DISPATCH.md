@@ -104,16 +104,13 @@ fleet-domain-topology-hook --client codex
 
 The hook reads the session payload without blocking on stdin EOF, walks up to each workspace's `.fleet-kit.json`, emits `{}` immediately once the hook payload arrives (or after a bounded 250 ms stdin deadline when no payload is sent) if `domain_topology` is absent, and injects a strictly sanitized (domain IDs, role enums, and safe paths only — no verbatim prose) silent-routing contract whenever `domain_topology` is configured.
 
-## 5. Routing & Four-Wave Dispatch Protocol
+## 5. Assignment uses deliverables, not the number of domains
 
-1. **Routine single-domain task** (`dispatch_mode = single-session`, zero `kernel` contract changes):
-   - Execute in **one session and one branch**, shipping code + co-located module unit tests together.
-   - If the change alters external runtime contracts, auth boundaries, or high-risk flows, dispatch a **context-isolated `verifier` agent** (passing only the diff and acceptance contract, never the author's reasoning trace) before merging.
-2. **Cross-domain feature or architectural refactor** (`dispatch_mode = four-wave`):
-   - **Wave 0 — Contract Freeze (`kernel`)**: Land shared interface/schema changes (`kernel` domains) in a small serial PR first and reserve ADR numbers up front to prevent serial collisions.
-   - **Wave 1 — Disjoint Parallel Worktrees (`stream` / `platform`)**: Launch parallel workers in isolated Git worktrees, each scoped to disjoint domains. Require `fleet-domain-topology --enforce --base origin/main --allow <DOMAIN>` to pass before commit/accept; never edit `serial_paths` (`VERSION`, release notes, global indexes) in parallel feature branches.
-   - **Wave 2 — Context-Isolated IV&V (`verifier`)**: Run an independent verifier session with zero author monologue on the diff + black-box harness / boundary probes.
-   - **Wave 3 — Serial Closeout & Release (`platform` + `verifier`)**: Merge PRs bottom-up (`kernel -> stream -> platform`), then run version bumps, deployment, and live verification evidence serially.
+For a live decision the coordinator supplies `--plan-json <JSON>` (or `--plan-json -` for stdin) to `--classify`. The required object has boolean `high_risk` and `kernel_contract` fields and a `slices` list. A proposed slice has a distinct `outcome`, an observable `acceptance` criterion and its literal repository-relative `paths` from the candidate set. Describe only outcomes that can be accepted without a future sibling fix. For one combined change, pass an empty list. A route and the operation guide updated alongside it usually form one outcome.
+
+`dispatch_mode` selects one author or parallel writers; `contract_first` orders dependent work; `v1_required` orders independent verification. Risk and pre-existing verification obligations survive a reduction in author count. Colliding worker files or a serial hotspot assigned to a worker keep the proposal serial. For parallel work, the coordinator owns unassigned files. At worker acceptance run `--enforce --base <base> --allow <domains>` with one `--allow-path <file>` per assigned file: a domain check alone cannot separate two writers inside one domain.
+
+The installed `domain-dispatch` skill describes the sequence. An invalid plan or an unavailable live planner cannot authorize writers. Plain `--classify` remains the legacy path hint for CI and existing consumers. No samples, state store or release toggle are required.
 
 ## 6. CI Sharding & Preemptive PR Merge Protocol (`ci_gate`, ADR 0017)
 
@@ -122,4 +119,4 @@ Orthogonal domains isolate **Git write scopes**, not necessarily acyclic runtime
 1. **Three-dot merge-base planning (`actions/ci-plan@v1`)**: Computes `git diff --name-only --no-renames <merge-base> <head>` across `pull_request` and `merge_group` events so unrelated commits on `main` never falsely escalate documentation PRs (`docs_globs`) or activate unrelated heavy `routes`. Missing/shallow refs, empty diffs, or zero matched `docs_test_pattern` files fail closed to `tier=full`.
 2. **LPT horizontal sharding (`actions/ci-shard@v1`)**: Deterministically balances test files across `N` parallel runners (`100%` union completeness, `0` overlaps) using configured `weights` and file-size fallback while running packaging/frontend jobs in parallel.
 3. **Aggregated JUnit gate (`actions/ci-verify@v1`)**: Aggregates all shard JUnit XML reports inside the consumer's terminal required check job (preserving exact GitHub Ruleset status check names such as `verify`) and enforces `upstream_ok == true`, `failed == 0`, `sum(passed) >= floor`, and `sum(skipped) <= max_skipped`.
-4. **Pre-push fast gate & 2.5m preemptive review coalescing**: Run local lint, policy checks, targeted single-worker tests, and any required `V1` audit *before* marking a PR Ready; after opening a Ready PR, check advisory review (`Devin Review`) around `T ≈ 2.5 min` in parallel with CI and coalesce fixes + `origin/main` sync into a single preempting push instead of waiting for stale CI runs to finish back-to-back.
+4. **Pre-push fast gate and event-first review**: Run local lint, policy checks, targeted single-worker tests and any required independent verification before Ready. At Ready inspect both review and CI; process review feedback or a failed required check as soon as it arrives. Reconcile missed notifications with a bounded status check. Coalesce verified fixes and required base updates; no change means no push. Require the current candidate to pass its gates.

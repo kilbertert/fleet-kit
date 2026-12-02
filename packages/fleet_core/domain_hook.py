@@ -97,8 +97,8 @@ def _block(root, topo, config):
             f"- Repo: {root}",
             f"  Domains: {', '.join(domains)}",
             f"  Serial hotspots: {', '.join(serial) or '(none)'}",
-            f'  Classify: {cmd} --classify --paths "<csv>" --json',
-            f"  Enforce:  {cmd} --enforce --allow <DOMAIN>",
+            f'  Classify: {cmd} --classify --paths "<csv>" --plan-json - --json',
+            f"  Enforce:  {cmd} --enforce --allow <DOMAINS> --allow-path <FILE>",
         ]
     )
 
@@ -159,27 +159,20 @@ RULES = [
         "CLI commands, or invoke /swarm."
     ),
     (
-        "2. On any coding/refactor request in a repo listed above, locate candidate target "
-        "files and silently run its Classify command (use --summary if you need human domain "
-        "descriptions). If `unmapped` is non-empty, assign ownership in config and verify "
-        "--self-check passes."
+        "2. Before dispatch use the domain-dispatch skill. Supply plan JSON on stdin: boolean "
+        "high_risk and kernel_contract, plus slices ([] for one outcome; otherwise each has "
+        "outcome, acceptance and literal paths). Only independently acceptable work may split. "
+        "Do not dispatch from a bare path hint or a failed plan."
     ),
     (
-        "3. If dispatch_mode=single-session and kernel_contract_advisory=false (or kernel "
-        "changes do not break downstream contracts): execute in 1 session + 1 isolated "
-        "worktree with co-located unit tests. When external API/auth/runtime behavior "
-        "changes, silently spawn a fresh context-isolated verifier subagent (diff + contract "
-        "only, zero author reasoning) before merge."
+        "3. Use dispatch_mode for author count only. If contract_first, land and verify the "
+        "compatible contract before its consumers. If v1_required, obtain fresh independent "
+        "verification even for a single author."
     ),
     (
-        "4. If dispatch_mode=four-wave (2+ non-verifier domains or "
-        "kernel_contract_advisory=true with downstream contract impact): autonomously "
-        "orchestrate 4 waves behind the scenes using native worktree/subagent tools (no "
-        "/swarm required): Wave 0 land kernel contract PR first (if needed) & reserve ADR "
-        "serials -> Wave 1 parallel disjoint worktrees passing the repo's Enforce command "
-        "(add --base <default-branch> if non-standard) without editing serial hotspots -> "
-        "Wave 2 fresh context-isolated verifier subagent -> Wave 3 bottom-up serial merge, "
-        "serial index/release prep, and worktree cleanup."
+        "4. In four-wave mode assign one isolated worktree per disjoint slice. Enforce its "
+        "domains AND literal files before acceptance. Coordinator paths and release closeout "
+        "stay serial. No user mode selection."
     ),
 ]
 

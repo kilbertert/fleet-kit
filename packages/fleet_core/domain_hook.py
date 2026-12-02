@@ -89,16 +89,16 @@ def _block(root, topo, config):
         if isinstance(serial, list)
         else []
     )
-    cmd = f'fleet-domain-topology --repo "{root}"'
-    if config != DEFAULT:
-        cmd += f" --config {config}"
+    options = f" --config {config}" if config != DEFAULT else ""
+    cmd = f'fleet-domain-topology --repo "{root}"{options}'
+    worker = f"fleet-domain-topology --repo .{options}"
     return "\n".join(
         [
             f"- Repo: {root}",
             f"  Domains: {', '.join(domains)}",
             f"  Serial hotspots: {', '.join(serial) or '(none)'}",
             f'  Classify: {cmd} --classify --paths "<csv>" --plan-json - --json',
-            f"  Enforce:  {cmd} --enforce --allow <DOMAINS> --allow-path <FILE>",
+            f"  Worker root, Enforce: {worker} --enforce --allow <DOMAINS> --allow-path <FILE>",
         ]
     )
 
@@ -166,7 +166,8 @@ RULES = [
     ),
     (
         "3. Use dispatch_mode for author count only. If contract_first, land and verify the "
-        "compatible contract before its consumers. If v1_required, obtain fresh independent "
+        "compatible contract, then replan on the new base without the frozen paths. "
+        "If v1_required, obtain fresh independent "
         "verification even for a single author."
     ),
     (

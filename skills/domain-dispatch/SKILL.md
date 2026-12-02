@@ -31,10 +31,10 @@ fleet-domain-topology --classify --paths 'src/feature/summary.py,docs/summary.md
 PLAN
 ```
 
-Use an empty list for a single combined outcome. For multiple independent outcomes, list each as `{"outcome":"...","acceptance":"...","paths":["..."]}` with exact candidate files. Read the three decisions separately:
+When any candidate filename contains a comma, pass every candidate with a separate `--path` instead of CSV. Use an empty list for a single combined outcome. For multiple independent outcomes, list each as `{"outcome":"...","acceptance":"...","paths":["..."]}` with exact candidate files. Read the three decisions separately:
 
 - `dispatch_mode=single-session`: one author, one worktree. `four-wave`: assign only the accepted, disjoint slices; `coordinator_paths` stay out of worker scopes.
-- `contract_first=true`: establish and independently verify the compatible contract before dependent implementation, even if there is only one author.
+- `contract_first=true`: establish and independently verify the compatible contract before dependent implementation, even if there is only one author. Keep kernel contract files out of worker scopes. After the contract lands, replan on the new base without its frozen files before launching workers.
 - `v1_required=true`: obtain fresh-context verification before merge regardless of author count. Earlier path-based obligations still apply.
 
 A bare `--classify` is a compatible **path hint** for CI, not a live assignment. On unsupported flags, invalid input or unknown ownership, do not launch writers from a path hint. Update the CLI or resolve the plan and reclassify. Replan when candidate paths or dependencies change.
@@ -49,9 +49,9 @@ A bare `--classify` is a compatible **path hint** for CI, not a live assignment.
    - Start one isolated Git worktree per independently acceptable slice. Give each worker its literal file list and allowed domains; a shared domain is not a shared write scope.
    - Include the domain's co-located unit tests inside the same worker's task (never outsource unit tests to a separate QA worker).
    - Forbid edits to `serial_paths` (such as `VERSION`, release notes, or shared lockfiles) inside parallel feature branches.
-   - Before committing or accepting any worker's output, run:
+   - In the worker's actual worktree root (also at coordinator acceptance), run:
      ```bash
-     fleet-domain-topology --enforce --base origin/main --allow <DOMAINS> --allow-path <FILE>  # repeat --allow-path for each file
+     fleet-domain-topology --repo . --enforce --base origin/main --allow <DOMAINS> --allow-path <FILE>  # repeat --allow-path for each file
      ```
    - **Completion criterion**: `--enforce` exits `0` and the domain's declared `verify` commands pass for every worker.
 3. **Wave 2 — Context-Isolated IV&V Verification (`verifier`)**:

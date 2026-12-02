@@ -157,7 +157,8 @@ def _unique_fields(pairs):
     return obj
 
 
-def _classify_plan(repo, paths, result, raw):
+def _classify_plan(repo, topo, paths, raw):
+    result = classify_paths(topo, paths)
     candidates = _literal_paths(repo, paths)
     if result["unmapped"] or result["overlaps"]:
         raise FleetConfigError("all candidates need exactly one domain owner")
@@ -198,6 +199,12 @@ def _classify_plan(repo, paths, result, raw):
         outcomes.add(outcome)
         assigned.update(files)
 
+    if (
+        len(outcomes) >= 2
+        and plan["kernel_contract"]
+        and classify_paths(topo, assigned)["touched_kernel"]
+    ):
+        conflict = "kernel-contract-paths"
     parallel = len(outcomes) >= 2 and conflict is None
     return {
         **result,
@@ -330,12 +337,17 @@ def main(argv=None) -> int:
         action="append",
         help="also restrict real writes to this literal file (repeatable)",
     )
-    for key in ("base", "allow", "paths"):
+    inputs = p.add_mutually_exclusive_group()
+    inputs.add_argument("--path", action="append", help="literal candidate filename (repeatable)")
+    inputs.add_argument("--paths", nargs="?", const="")
+    for key in ("base", "allow"):
         p.add_argument("--" + key, nargs="?", const="")
     for key in ("committed-only", "allow-serial", "json"):
         p.add_argument("--" + key, action="store_true")
     try:
         a = p.parse_args(argv)
+        if a.path is not None and not a.classify:
+            raise FleetConfigError("--path requires --classify")
         if a.plan_json is not None and not a.classify:
             raise FleetConfigError("--plan-json requires --classify")
         if a.allow_path and (not a.enforce or a.paths is not None or a.committed_only):
@@ -357,11 +369,12 @@ def main(argv=None) -> int:
                     file=sys.stderr,
                 )
                 return 2
-            paths = (
-                sorted(s.strip() for s in a.paths.split(",") if s.strip())
-                if a.paths is not None
-                else _changed(a.repo, a.base, a.committed_only, a.enforce)
-            )
+            if a.path is not None:
+                paths = sorted(set(a.path))
+            elif a.paths is not None:
+                paths = sorted(s.strip() for s in a.paths.split(",") if s.strip())
+            else:
+                paths = _changed(a.repo, a.base, a.committed_only, a.enforce)
             if a.enforce:
                 errors = enforce_write_scope(topo, paths, allow, a.allow_serial)
                 if a.allow_path:
@@ -379,9 +392,11 @@ def main(argv=None) -> int:
                     f"within [{', '.join(allow)}])"
                 )
             else:
-                result = classify_paths(topo, paths)
-                if a.plan_json is not None:
-                    result = _classify_plan(a.repo, paths, result, a.plan_json)
+                result = (
+                    _classify_plan(a.repo, topo, paths, a.plan_json)
+                    if a.plan_json is not None
+                    else classify_paths(topo, paths)
+                )
                 if a.json:
                     print(json.dumps(result, ensure_ascii=False, indent=2))
                 else:

@@ -22,9 +22,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Workflow structure check
-        run: |
-          python3 -m pip install --break-system-packages --disable-pip-version-check --quiet --user PyYAML==6.0.2
-          python3 test/workflows.py
+        run: python3 -IS test/workflows.py
       - name: Verify decision records
         run: python3 packages/fleet_core/adr_check.py --all
 
@@ -42,7 +40,7 @@ jobs:
           python-version: "3.13"
       - name: Run fleet-doc-gc unit tests
         working-directory: packages/doc-gc
-        run: uv run pytest -v
+        run: uv run python -m unittest discover -s tests -v
       - name: Smoke test doc-gc CLI entrypoint
         working-directory: packages/doc-gc
         run: uv run doc-gc --help >/dev/null

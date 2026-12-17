@@ -1,38 +1,25 @@
 #!/usr/bin/env python3
-"""Validate YAML syntax and security invariants across fleet-kit workflows."""
+"""Validate the supported workflow blocks and security invariants."""
 
 import re
+import runpy
 import sys
 from pathlib import Path
-
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml"))
 
 
-class UniqueKeyLoader(yaml.BaseLoader):
-    pass
-
-
-def construct_mapping(loader: UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False):
-    mapping = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        if key in mapping:
-            raise ValueError(f"duplicate key {key!r} at line {key_node.start_mark.line + 1}")
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping)
+read_blocks = runpy.run_path(str(ROOT / "packages/doc-gc/src/fleet_doc_gc/config.py"))[
+    "read_blocks"
+]
 
 errors = []
 for path in WORKFLOWS:
     relative = path.relative_to(ROOT)
     source = path.read_text(encoding="utf-8")
     try:
-        workflow = yaml.load(source, Loader=UniqueKeyLoader)
+        workflow = read_blocks(source)
     except Exception as error:
         errors.append(f"{relative}: {error}")
         continue

@@ -2,6 +2,10 @@ name: "fleet-kit CI Aggregated JUnit Gate"
 description: "Aggregate multi-shard JUnit XML reports and enforce fail-closed pass/skip floors (preserves caller job name)."
 
 inputs:
+  build_only_ok:
+    description: "Allow a successful build-only job without reports (reports_path: -)"
+    required: false
+    default: "false"
   reports_path:
     description: "Directory or file path containing JUnit XML reports"
     required: true
@@ -47,6 +51,7 @@ runs:
         MAX_SKIPPED: ${{ inputs.max_skipped }}
         EXPECTED_REPORTS: ${{ inputs.expected_reports }}
         UPSTREAM_OK: ${{ inputs.upstream_ok }}
+        BUILD_ONLY_OK: ${{ inputs.build_only_ok }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -65,5 +70,9 @@ runs:
         if [ -n "$EXPECTED_REPORTS" ]; then
           args+=(--expected-reports "$EXPECTED_REPORTS")
         fi
-        args+=("$REPORTS_PATH")
-        python3 "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" "${args[@]}"
+        if [ "$BUILD_ONLY_OK" = true ] && [ "$REPORTS_PATH" = - ]; then
+          args+=(--build-only-ok)
+        else
+          args+=(-- "$REPORTS_PATH")
+        fi
+        python3 -IS "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" "${args[@]}"

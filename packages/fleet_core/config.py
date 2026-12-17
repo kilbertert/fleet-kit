@@ -117,7 +117,13 @@ def _validate_ci(ci: dict) -> None:
         path = PureWindowsPath(cleaned)
         if path.anchor or path.drive or ".." in path.parts:
             raise FleetConfigError(f"test_roots entry must be repository-relative: {root!r}")
-    glob_to_regexp(_default(sharding, "include", "test_*.py"))
+    include = _default(sharding, "include", "test_*.py")
+    _globs([include] if isinstance(include, str) else include, "include", nonempty=True)
+    _globs(sharding.get("exclude", []), "exclude")
+    if sharding.get("mode", "file-shards") not in ("file-shards", "build-only"):
+        raise FleetConfigError("invalid sharding.mode")
+    if "docs_reader_probe_regex" in ci:
+        _regex(ci["docs_reader_probe_regex"], "docs_reader_probe_regex")
     for key, weight in _object(_default(sharding, "weights", {}), "weights").items():
         _string(key, "weights key")
         if type(weight) not in (int, float) or not 0 < weight < math.inf:
@@ -127,6 +133,124 @@ def _validate_ci(ci: dict) -> None:
         value = _default(junit, field, 0)
         if not _integer(value) or value < 0:
             raise FleetConfigError(f"junit_gate.{field} must be a non-negative integer")
+
+
+def _regex(value, field):
+    try:
+        re.compile(_string(value, field))
+    except (re.error, OverflowError) as exc:
+        raise FleetConfigError(f"invalid {field}: {exc}") from exc
+
+
+def _validate_optional(config, policy):
+    if "default_branch" in config:
+        _string(config["default_branch"], "default_branch")
+    _strings(policy.get("forbidden_tracked_paths", []), "forbidden_tracked_paths")
+    _boolean(policy, "lessons_check")
+    if policy.get("workspace_skills") not in ("auto", "required"):
+        _boolean(policy, "workspace_skills")
+    ledger = _object(policy.get("commit_ledger", {}), "commit_ledger")
+    if ledger.get("mode", "off") not in ("off", "tagged", "required"):
+        raise FleetConfigError("invalid commit_ledger.mode")
+    _string(ledger.get("ticket_field", "Ticket"), "ticket_field")
+    _strings(ledger.get("required_fields", []), "required_fields")
+    for pattern in _strings(ledger.get("ticket_patterns", []), "ticket_patterns"):
+        _regex(pattern, "ticket_patterns")
+    for key in ("single_ticket_per_commit", "exempt_merge_commits"):
+        _boolean(ledger, key)
+    surface = _object(config.get("conflict_surface", {}), "conflict_surface")
+    threshold = surface.get("hotspot_threshold", 2)
+    if type(threshold) is not int or threshold < 2:
+        raise FleetConfigError("hotspot_threshold must be an integer >= 2")
+    for key in ("prose_globs", "lockfile_globs"):
+        _globs(surface.get(key, []), key)
+    seen = set()
+    for key in ("removed", "exclusive", "serial", "shared"):
+        for path, entry in _object(surface.get(key, {}), key).items():
+            _string(path, key)
+            if path in seen:
+                raise FleetConfigError(f"conflict_surface duplicate path: {path}")
+            seen.add(path)
+            _string(_object(entry, path).get("why"), f"{path}.why")
+    arch = _object(config.get("architecture", {}), "architecture")
+    sections = {
+        "python_imports": ["src_roots"],
+        "layout": ["forbidden_prefixes"],
+        "docs": ["files", "retired"],
+        "tombstones": [
+            "absent_paths",
+            "retired_python_modules",
+            "forbidden_env_prefixes",
+            "src_roots",
+        ],
+        "version_sync": ["python_init_files"],
+    }
+    if unknown := arch.keys() - sections.keys():
+        raise FleetConfigError(f"unknown architecture checks: {sorted(unknown)}")
+    for name, fields in sections.items():
+        spec = _object(arch.get(name, {}), name)
+        for field in fields:
+            if field in spec:
+                _strings(spec[field], field, nonempty=field in ("files", "src_roots"))
+    layout = arch.get("layout", {})
+    docs = arch.get("docs", {})
+    _boolean(docs, "relative_links")
+    areas = docs.get("package_area_links", [])
+    _strings([areas] if isinstance(areas, str) else areas, "package_area_links")
+    refs = docs.get("backtick_file_refs", False)
+    if not isinstance(refs, bool):
+        _strings(_object(refs, "backtick_file_refs").get("retired", []), "retired")
+    _boolean(layout, "include_untracked")
+    for key, rule in _object(layout.get("directories", {}), "directories").items():
+        if PureWindowsPath(key).anchor or ".." in PureWindowsPath(key).parts:
+            raise FleetConfigError(f"invalid layout directory: {key}")
+        for field in ("allow_dirs", "allow_files", "allow_file_globs"):
+            _strings(_object(rule, key).get(field, []), field)
+    imports = arch.get("python_imports", {})
+    _boolean(imports, "acyclic")
+    for group in ("rules", "facades"):
+        entries = imports.get(group, [])
+        if not isinstance(entries, list):
+            raise FleetConfigError(f"{group} must be an array")
+        for entry in entries:
+            _object(entry, group)
+            if entry.get("scope", "all") not in ("all", "top_level"):
+                raise FleetConfigError("invalid import scope")
+            if group == "rules":
+                if "forbid" not in entry and "allow_only_internal" not in entry:
+                    raise FleetConfigError("empty import rule")
+                _string(entry.get("from", entry.get("module")), "from")
+                for key in ("forbid", "allow_only_internal"):
+                    _strings(entry.get(key, []), key)
+            else:
+                _string(entry.get("package"), "package")
+                _strings(entry.get("public_entrypoints"), "public_entrypoints", nonempty=True)
+    dead = arch.get("tombstones", {})
+    project = _object(dead.get("pyproject", {}), "pyproject")
+    _string(project.get("path", "pyproject.toml"), "path")
+    for key in ("forbidden_scripts", "forbidden_dependency_substrings"):
+        _strings(project.get(key, []), key)
+    version = arch.get("version_sync", {})
+    for key in ("version_file", "pyproject", "package_json", "uv_lock", "release_notes"):
+        if key in version:
+            _string(version[key], key)
+
+
+def repo_path(repo, name):
+    """Only accept paths inside the checkout, never metadata or linked destinations."""
+    root = Path(repo).resolve()
+    path = root
+    if (
+        PureWindowsPath(name).anchor
+        or ".." in PureWindowsPath(name).parts
+        or ".git" in PureWindowsPath(name).parts
+    ):
+        raise FleetConfigError(f"unsafe repository path: {name}")
+    for part in Path(name).parts:
+        path /= part
+        if path.is_symlink():
+            raise FleetConfigError(f"linked repository path: {name}")
+    return path
 
 
 def _invalid_constant(token: str) -> None:
@@ -156,6 +280,7 @@ def load_fleet_config(
         if section in config:
             _object(config[section], section)
     policy = config.get("policy_gate", {})
+    _validate_optional(config, policy)
     _boolean(policy, "adr_check")
     _strings(policy.get("custom_checks", []), "policy_gate.custom_checks")
     if "domain_topology" in config:

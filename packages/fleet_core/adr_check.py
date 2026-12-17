@@ -26,10 +26,13 @@ INLINE = re.compile(rf"^(?:[-*+]\s+|\*\*|__)?\s*(?:{ALT}|rejected\b)", re.I | re
 EMPTY = re.compile(r"(?:tbd|todo|n/?a|none|无|待定|-{2,}|\.{3,})", re.I)
 STRUCTURE_SHAPED = re.compile(
     r"^(?:\.github/workflows|\.sandcastle)/|(?:^|/)(?:"
+    r"ci/|(?:\.gitlab-ci\.yml|Jenkinsfile|Dockerfile|pom\.xml|go\.mod|pnpm-workspace\.yaml)$|"
     r"openapi[^/]*\.(?:ya?ml|json)$|schema[^/]*\.(?:sql|json|ya?ml)$|migrations?/)"
 )
 SOURCE_SHAPED = re.compile(
-    r"^src/|(?:^|/)(?:app|lib|pkg|internal|cmd|server|client|api|frontend|backend)/"
+    r"(?:^|/)(?:src|services|packages|plugins|integrations|pages|components|store|"
+    r"[A-Za-z0-9_-]+Package|\.agents/skills|app|lib|pkg|internal|cmd|server|client|api|"
+    r"frontend|backend)/"
     r"|^\.claude/skills/"
 )
 WAIVER = re.compile(r"^\s*No-ADR:\s*(\S.*)$", re.I | re.M)

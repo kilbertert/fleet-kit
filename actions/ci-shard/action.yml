@@ -44,7 +44,7 @@ runs:
       run: |
         set -euo pipefail
         out_file="${RUNNER_TEMP}/fleet-ci-shard-${SHARD_INDEX}.txt"
-        python3 "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
+        python3 -IS "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
           --config "$CONFIG_PATH" \
           --shard-files \
           --shard "${SHARD_INDEX}/${TOTAL_SHARDS}" \

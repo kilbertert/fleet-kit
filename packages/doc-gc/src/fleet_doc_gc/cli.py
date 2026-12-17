@@ -8,8 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from .archive import apply_archive, plan_archive
 from .lifecycle import (
     audit_repo,
@@ -38,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         default="docs/doc-lifecycle.json",
         help="策略配置文件路径（默认 docs/doc-lifecycle.json）",
     )
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_pr = sub.add_parser("check-pr", help="PR 级写入门禁与失鲜提醒")
@@ -63,9 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--apply", action="store_true", help="真实写入归档目标并更新当前主仓工作树")
     p_arch.add_argument("--format", choices=("json", "text"), default="text")
 
+    for command in (p_pr, p_audit, p_arch):
+        command.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+        root = Path(git(args.repo, "rev-parse", "--show-toplevel").strip())
 
         if args.command == "check-pr":
             today_val = parse_iso_date(args.today) if args.today else None
@@ -137,7 +138,6 @@ def main(argv: list[str] | None = None) -> int:
         RuntimeError,
         KeyError,
         TypeError,
-        yaml.YAMLError,
     ) as exc:
         print(f"doc-gc 执行失败: {exc}", file=sys.stderr)
         return 2 if args.command in {"check-pr", "audit"} else 1

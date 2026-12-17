@@ -14,7 +14,9 @@ status: accepted
 
 `packages/fleet_core/domain_topology.py --self-check` 检查声明；策略门禁在没有拓扑时跳过该项。`--classify` 解释变更涉及的域，不禁止跨域 PR；并行工作树使用 `--enforce --allow` 拒绝越界写入。SessionStart 适配器提供上下文，不能代替硬检查。
 
-按 `skills/domain-dispatch/SKILL.md` 先稳定共享契约，再并行处理互不重叠的写集；独立验证后由一人串行办理发布。单会话修复不必经过四波派单。
+路径分类只是提示。派单时用 `--classify --paths src/a.py --plan-json - --json` 从标准输入传入计划，例如 `{"high_risk":false,"kernel_contract":false,"slices":[]}`。只有能独立验收的结果才拆分，每片写出 `outcome`、`acceptance` 和字面路径 `paths`。分别读取 `dispatch_mode`、`contract_first`、`v1_required`，不能从作者人数推断验证需求。
+
+按 `skills/domain-dispatch/SKILL.md` 先稳定共享契约，再并行处理互不重叠的写集；独立验证后由一人串行办理发布。在实际工作树运行 `--enforce --base origin/main --allow app --allow-path src/a.py`，每个获准文件重复一次 `--allow-path`。域和字面路径必须同时通过；不能用调用者提供的路径列表代替真实变更集。
 
 ## Alternatives Considered
 

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import ci_gate, domain_topology
+from . import arch_fitness, ci_gate, conflict_surface, domain_topology, workspace_hygiene
 from .adr_check import run_adr_check
 from .config import FleetConfigError, load_fleet_config
 
@@ -30,6 +30,8 @@ def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json"
                 f"consensus={cfg['consensus_compatibility']})"
             )
         policy = cfg.get("policy_gate", {})
+        if base is None:
+            base = domain_topology.default_ref(repo, cfg.get("default_branch"))
         if policy.get("adr_check", (repo / "docs/adr").exists()):
             if not all and not base:
                 raise FleetConfigError(
@@ -58,14 +60,29 @@ def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json"
                 )
         if "ci_gate" in cfg:
             settings = ci_gate.settings(cfg["ci_gate"])
+            ci_gate.self_check(repo, settings)
             print(f"ci-gate: self-check ok ({ci_gate.schema_summary(settings)})")
+        if "conflict_surface" in cfg and (
+            errors := conflict_surface.check(repo, cfg["conflict_surface"])
+        ):
+            raise FleetConfigError("\n".join(errors))
+        if policy.keys() & {
+            "forbidden_tracked_paths",
+            "workspace_skills",
+            "lessons_check",
+            "commit_ledger",
+        }:
+            if errors := workspace_hygiene.check(repo, policy, base, all=all):
+                raise FleetConfigError("\n".join(errors))
+        if "architecture" in cfg and (errors := arch_fitness.check(repo, cfg["architecture"])):
+            raise FleetConfigError("\n".join(errors))
         for cmd in policy.get("custom_checks", []):
             print(f"policy-gate: running custom check: {cmd}", flush=True)
             code = subprocess.run(["bash", "-euo", "pipefail", "-c", cmd], cwd=repo).returncode
             if code:
                 print(f"policy-gate: custom check failed ({code}): {cmd}", file=sys.stderr)
                 return code if code > 0 else 1
-    except (FleetConfigError, OSError) as exc:
+    except (ValueError, OSError) as exc:
         print(f"policy-gate: {exc}", file=sys.stderr)
         return 1
     print("policy-gate: all checks passed")

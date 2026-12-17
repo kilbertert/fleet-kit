@@ -19,12 +19,12 @@ from pathlib import Path
 from .config import DOMAIN_ID_RE, VALID_ROLES
 
 SAFE_PATH = re.compile(r"[A-Za-z0-9._/@*?-]{1,120}")
-SAFE_ROOT = re.compile(r"/[^\x00-\x1f\"`$;|&<>\\]*")
+SAFE_ROOT = re.compile(r"(?:/[^\x00-\x1f\"`$;|&<>\\]*|[A-Za-z]:[\\/][^\x00-\x1f\"`$;|&<>]*)")
 DEFAULT = ".fleet-kit.json"
 
 
 def _payload():
-    if sys.stdin.isatty():
+    if os.name == "nt" or sys.stdin.isatty():
         return {}
     fd = sys.stdin.fileno()
     deadline = time.monotonic() + 0.250

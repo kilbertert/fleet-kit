@@ -40,3 +40,8 @@ jobs:
 
       - name: Lint the spec tree
         run: spex spec lint
+      - name: Check diagrams
+        run: |
+          if [ -d .spec ] && find .spec -name diagram.json -type f | grep . >/dev/null; then
+            spex diagram check
+          fi

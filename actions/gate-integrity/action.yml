@@ -1,0 +1,48 @@
+name: Fleet gate integrity
+description: Audit the three-dot change set for weakened gates
+inputs:
+  base_sha:
+    description: Base commit
+    required: false
+    default: ""
+  head_sha:
+    description: Head commit
+    required: false
+    default: ""
+  allow_rules:
+    description: Comma-separated rule IDs
+    required: false
+    default: ""
+  allow_reason:
+    description: Concrete waiver justification
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha || github.sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        REF_NAME: ${{ github.ref_name }}
+        ALLOW_RULES: ${{ inputs.allow_rules }}
+        ALLOW_REASON: ${{ inputs.allow_reason }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${BASE:-}" || "${BASE:-}" =~ ^0+$ ]]; then
+          if [[ -n "${DEFAULT_BRANCH:-}" && "${REF_NAME:-}" != "${DEFAULT_BRANCH:-}" ]] && git rev-parse --verify --quiet "refs/remotes/origin/${DEFAULT_BRANCH}^{commit}" >/dev/null; then
+            BASE="origin/${DEFAULT_BRANCH}"
+          else
+            BASE=HEAD~1
+          fi
+        fi
+        args=(--base "$BASE" --head "$HEAD_SHA")
+        if [[ -n "$ALLOW_RULES$ALLOW_REASON" ]]; then
+          [[ "$ALLOW_RULES" =~ ^RH-[0-9]+(,RH-[0-9]+)*$ ]] || exit 2
+          IFS=, read -ra rules <<< "$ALLOW_RULES"
+          for rule in "${rules[@]}"; do args+=("--allow-rule=$rule"); done
+          args+=("--allow-reason=$ALLOW_REASON")
+        fi
+        python3 -IS "${ACTION_PATH}/../../packages/fleet_core/gate_integrity.py" "${args[@]}"

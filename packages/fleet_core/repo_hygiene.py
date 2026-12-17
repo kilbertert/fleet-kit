@@ -38,7 +38,32 @@ def evaluate_closed_branch(
     return {"delete": False, "branch": branch, "reason": reason}
 
 
+def _normalize(pr):
+    if not isinstance(pr, dict) or "iid" not in pr:
+        return pr
+    author = pr.get("author")
+    labels = pr.get("labels")
+    source, target = pr.get("source_project_id"), pr.get("target_project_id")
+    state = pr.get("detailed_merge_status")
+    draft = pr.get("draft", pr.get("work_in_progress"))
+    return dict(
+        number=pr["iid"],
+        isDraft=True if pr.get("work_in_progress") is True else draft,
+        state="OPEN" if pr.get("state") == "opened" else None,
+        baseRefName=pr.get("target_branch"),
+        headRefOid=pr.get("sha"),
+        mergeStateStatus="BEHIND" if state == "need_rebase" else state,
+        isCrossRepository=not (
+            type(source) is int and type(target) is int and source == target > 0
+        ),
+        author={"login": author.get("username")} if isinstance(author, dict) else None,
+        labels=[{"name": name} for name in labels] if isinstance(labels, list) else None,
+        assignees=pr.get("assignees"),
+    )
+
+
 def evaluate_sync_candidate(pr: dict, *, owner: str, base_branch: str = "main") -> dict:
+    pr = _normalize(pr)
     if not isinstance(pr, dict):
         reason = "expected a pull request object"
     elif (
@@ -77,6 +102,7 @@ def summarize_open_prs(prs: list[dict]) -> list[str]:
         raise ValueError("expected a list of pull requests")
     lines = []
     for pr in prs:
+        pr = _normalize(pr)
         if not isinstance(pr, dict) or not isinstance(pr.get("isDraft"), bool):
             raise ValueError("invalid pull request")
         if pr["isDraft"]:

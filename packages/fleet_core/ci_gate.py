@@ -17,9 +17,14 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
-from .config import FleetConfigError, glob_to_regexp, load_fleet_config, normalize_posix
+from .config import FleetConfigError, glob_to_regexp, load_fleet_config, normalize_posix, repo_path
+from .domain_topology import _git
 
 IGNORED = {".git", "node_modules", "__pycache__", ".venv", ".pytest_cache", ".mypy_cache"}
+IGNORED.update(
+    "target dist build .output unpackage uni_modules coverage playwright-report "
+    "test-results .gradle .next .nuxt vendor".split()
+)
 
 
 def load_config(repo, config_rel=".fleet-kit.json", required=False):
@@ -40,7 +45,10 @@ def settings(raw):
         "routes": raw.get("routes") or {},
         "shards": int(sh.get("shards") or 1),
         "roots": ["tests"] if sh.get("test_roots") is None else sh["test_roots"],
-        "include": (sh.get("include") or "test_*.py").strip(),
+        "include": sh.get("include") or "test_*.py",
+        "exclude": sh.get("exclude", []),
+        "mode": sh.get("mode", "file-shards"),
+        "probe": raw.get("docs_reader_probe_regex"),
         "weights": {normalize_posix(k): v for k, v in (sh.get("weights") or {}).items()},
         "full_floor": int(gate.get("full_floor") or 0),
         "docs_floor": int(gate.get("docs_floor") or 0),
@@ -55,9 +63,51 @@ def schema_summary(cfg):
     )
 
 
+def self_check(repo, cfg):
+    for path in cfg["weights"]:
+        if not repo_path(repo, path).is_file():
+            raise FleetConfigError(f"missing sharding.weights file: {path}")
+    if cfg["probe"]:
+        rx = re.compile(cfg["probe"])
+        selected = set(collect_files(repo, cfg, docs=True))
+        for path in sorted(set(collect_files(repo, cfg)) - selected):
+            if rx.search((repo / path).read_text(encoding="utf8", errors="replace")):
+                raise FleetConfigError(f"docs test selection misses reader: {path}")
+
+
+def visible_files(root):
+    """Use the Git inventory, including visible untracked files, even in a subdirectory."""
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise ValueError(f"missing directory: {root}")
+    if (_git(root, "rev-parse", "--is-inside-work-tree", optional=True) or "").strip() == "true":
+        paths = _git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        for name in dict.fromkeys(paths.split("\0")):
+            if not name or IGNORED.intersection(Path(name).parts):
+                continue
+            path = root / name
+            if not path.is_symlink() and path.is_file() and path.resolve() == path:
+                yield path
+        return
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in IGNORED]
+        for name in names:
+            path = Path(directory, name)
+            if not path.is_symlink() and path.is_file():
+                yield path
+
+
 def collect_files(repo, cfg, docs=False):
     repo = Path(repo).resolve()
-    pattern = glob_to_regexp(cfg["include"])
+
+    def matcher(globs):
+        if isinstance(globs, str):
+            globs = [globs]
+        rules = [(glob_to_regexp(g), "/" in g) for g in globs]
+        return lambda rel: any(rx.fullmatch(rel if full else Path(rel).name) for rx, full in rules)
+
+    include = matcher(cfg["include"])
+    exclude = matcher(cfg.get("exclude", []))
     files = set()
     for name in cfg["roots"]:
         root = (repo / normalize_posix(name)).resolve()
@@ -65,14 +115,12 @@ def collect_files(repo, cfg, docs=False):
         if root.is_file():
             files.add(root.relative_to(repo).as_posix())
             continue
-        for directory, dirs, names in os.walk(root):
-            dirs[:] = [d for d in dirs if d not in IGNORED]
-            for leaf in names:
-                path = Path(directory, leaf)
+        if root.is_dir():
+            for path in visible_files(root):
                 rel = path.relative_to(repo).as_posix()
-                if pattern.fullmatch(rel if "/" in cfg["include"] else leaf):
-                    if not path.is_symlink() and path.is_file():
-                        files.add(rel)
+                if include(rel):
+                    files.add(rel)
+    files = {f for f in files if not exclude(f) and not IGNORED.intersection(Path(f).parts)}
     if docs and cfg["docs_test_pattern"]:
         rx = re.compile(cfg["docs_test_pattern"])
         files = {
@@ -130,13 +178,17 @@ def plan_ci(repo, cfg, base="", head="", paths=None):
                 routes[key] = any(rx.fullmatch(f) for rx in patterns for f in changed)
     elif reason in {"unresolvable_merge_base", "git_diff_failed"}:
         warning = "git change set unavailable; using full tier"
-    n = 1 if tier == "docs" else cfg["shards"]
+    mode = cfg.get("mode", "file-shards")
+    build = mode == "build-only"
+    n = 0 if build else 1 if tier == "docs" else cfg["shards"]
     return dict(
         tier=tier,
         floor=cfg[tier + "_floor"],
         max_skipped=cfg["max_skipped"],
         total_shards=n,
-        shards=list(range(1, n + 1)),
+        mode=mode,
+        run_tests=not build or tier == "full",
+        shards=0 if build else list(range(1, n + 1)),
         routes=routes,
         changed=changed,
         reason=reason,
@@ -147,6 +199,8 @@ def plan_ci(repo, cfg, base="", head="", paths=None):
 def partition_shards(repo, cfg, k, n, tier="full"):
     if not 1 <= k <= n:
         raise ValueError("expected 1 <= shard <= total")
+    if cfg.get("mode") == "build-only":
+        return dict(files=[], load=0, bucketLoads=[0] * n, totalFiles=0, warning="")
     files = collect_files(repo, cfg, docs=tier == "docs")
     warning = ""
     if not files and tier == "docs":
@@ -300,6 +354,8 @@ def main(argv=None):
     parser.add_argument("--paths")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--shard", default="")
+    parser.add_argument("--format", choices=("paths", "maven-test-filter"), default="paths")
+    parser.add_argument("--build-only-ok", action="store_true")
     parser.add_argument("--tier", choices=("full", "docs"), default="full")
     parser.add_argument("--upstream-ok", choices=("true", "false"), default="true")
     for flag in ("floor", "max-skipped", "expected-reports"):
@@ -323,6 +379,8 @@ def main(argv=None):
         repo = args.repo.resolve()
         cfg = load_config(repo, args.config, required=args.plan or args.shard_files)
         if args.self_check:
+            if cfg:
+                self_check(repo, cfg)
             print(
                 f"ci-gate: schema ok ({schema_summary(cfg)})"
                 if cfg
@@ -330,6 +388,19 @@ def main(argv=None):
             )
             return 0
         if args.verify_junit:
+            if args.build_only_ok:
+                if not cfg or cfg["mode"] != "build-only":
+                    raise ValueError("--build-only-ok requires build-only mode")
+                if args.upstream_ok != "true":
+                    raise ValueError("upstream build failed")
+                if (
+                    not args.reports
+                    and not args.expected_reports
+                    and not args.floor
+                    and not cfg[args.tier + "_floor"]
+                ):
+                    print("build-only: upstream ok")
+                    return 0
             cfg = cfg or {"full_floor": 0, "docs_floor": 0, "max_skipped": 10}
             values = [
                 default if val is None else val
@@ -352,8 +423,10 @@ def main(argv=None):
         if args.plan:
             result = plan_ci(repo, cfg, args.base, args.head, args.paths)
             entries = {k: result[k] for k in ("tier", "floor", "max_skipped", "total_shards")}
+            entries.update(mode=result["mode"], run_tests=str(result["run_tests"]).lower())
             for key in ("shards", "routes"):
-                entries[key + "_json"] = json.dumps(result[key], separators=(",", ":"))
+                value = [] if key == "shards" and result[key] == 0 else result[key]
+                entries[key + "_json"] = json.dumps(value, separators=(",", ":"))
             entries.update({"route_" + k: str(v).lower() for k, v in result["routes"].items()})
             _outputs(args.github_output, entries)
             _outputs(args.gitlab_dotenv, entries, mode="w")
@@ -363,6 +436,14 @@ def main(argv=None):
             result = partition_shards(repo, cfg, *map(int, args.shard.split("/")), tier=args.tier)
             entries = {"count": len(result["files"])}
             listing = "".join(f + "\n" for f in result["files"])
+            if args.format == "maven-test-filter" and result["files"]:
+                names = [Path(f).stem for f in result["files"]]
+                counts = Counter(Path(f).stem for f in collect_files(repo, cfg))
+                if any(counts[name] > 1 for name in names):
+                    raise ValueError("ambiguous Maven test class; split module test roots")
+                if any(not re.fullmatch(r"[\w$]+", name) for name in names):
+                    raise ValueError("invalid Maven test class")
+                listing = ",".join(names) + "\n"
             if args.output_file:
                 args.output_file.parent.mkdir(parents=True, exist_ok=True)
                 args.output_file.write_text(listing, encoding="utf-8")

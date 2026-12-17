@@ -56,7 +56,37 @@ class KernelTest(unittest.TestCase):
             self.assertFalse(json.loads(run(*check, "topic"))["delete"])
             self.assertFalse(json.loads(run(*check, "release", "--open-count", "0"))["delete"])
             self.assertTrue(json.loads(run(*check, "topic", "--open-count", "0"))["delete"])
+            (root / "VERSION").write_text("1.0.0\n")
+            config.update(conflict_surface={}, architecture={"version_sync": {}})
+            (root / ".fleet-kit.json").write_text(json.dumps(config))
+            self.assertEqual(run("prepare_release", "--check").strip(), "1.0.0")
+            for command in (
+                ("conflict_surface", "--check"),
+                ("workspace_hygiene", "--all"),
+                ("arch_fitness", "--check", "all"),
+            ):
+                self.assertTrue(json.loads(run(*command, "--json"))["ok"])
+            self.assertIn("projects", json.loads(run("onboard", "detect", "--json")))
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "user.name=Test",
+                    "commit",
+                    "-qm",
+                    "baseline",
+                ],
+                cwd=root,
+                check=True,
+            )
+            self.assertTrue(json.loads(run("gate_integrity", "--base", "HEAD", "--json"))["ok"])
             config["schema"] = "unknown"
             (root / ".fleet-kit.json").write_text(json.dumps(config))
             with self.assertRaises(subprocess.CalledProcessError):
                 run("ci_gate", "--self-check")
+
+
+if __name__ == "__main__":
+    unittest.main()

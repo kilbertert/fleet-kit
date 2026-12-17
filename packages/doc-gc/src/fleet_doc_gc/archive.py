@@ -16,6 +16,7 @@ import tempfile
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from .config import load_policy, save_policy_updates
 from .lifecycle import find_broken_adr_links, git, parse_doc_metadata
@@ -314,6 +315,34 @@ def _sync_adr_index(root: Path, archived_adr_filenames: set[str], policy: dict[s
     return False
 
 
+def _web_url(remote, *, origin=False):
+    if re.match(r"^[A-Za-z]:[\\/]", remote):
+        return None
+    if match := re.fullmatch(r"(?:[^@/]+@)?([^/:]+):([^/].*)", remote):
+        remote = f"ssh://{match[1]}/{match[2]}"
+    parsed = urlsplit(remote)
+    if not parsed.hostname:
+        return None
+    if not origin and (
+        parsed.password is not None or (parsed.username and parsed.scheme != "ssh") or parsed.query
+    ):
+        raise ValueError("use a credential helper for the archive remote")
+    host = parsed.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    if parsed.port and parsed.scheme != "ssh":
+        host += f":{parsed.port}"
+    return urlunsplit(("https", host, parsed.path.rstrip("/").removesuffix(".git"), "", ""))
+
+
+def _permalink_prefix(remote, sha):
+    url = _web_url(remote)
+    if not url:
+        return f"{Path(remote).resolve().as_uri()}#{sha}"
+    separator = "/blob/" if urlsplit(url).hostname == "github.com" else "/-/blob/"
+    return url + separator + sha
+
+
 def _rebuild_manifest(base_dir: Path, scan_root: Path) -> tuple[int, int]:
     all_files = sorted(
         p.relative_to(base_dir).as_posix()
@@ -330,7 +359,13 @@ def _rebuild_manifest(base_dir: Path, scan_root: Path) -> tuple[int, int]:
     _safe_path(base_dir, "MANIFEST.sha256").write_text(
         "\n".join(manifest_lines) + "\n", encoding="utf-8"
     )
-    subprocess.run(["sha256sum", "-c", "MANIFEST.sha256", "--quiet"], cwd=base_dir, check=True)
+    contents = _safe_path(base_dir, "MANIFEST.sha256").read_text(encoding="utf8")
+    if contents.splitlines() != manifest_lines or not manifest_lines:
+        raise ValueError("invalid archive manifest")
+    for line in manifest_lines:
+        expected, rel = line.split("  ", 1)
+        if _sha256_bytes(_safe_path(base_dir, rel).read_bytes()) != expected:
+            raise ValueError(f"archive integrity failure: {rel}")
     return len(all_files), total_bytes
 
 
@@ -363,7 +398,19 @@ def apply_archive(
 
     if arch_cfg["mode"] == "external-repo":
         archive_repo = arch_cfg["external_repo"]
-        remote_url = archive_repo_url or f"https://github.com/{archive_repo}.git"
+        remote_url = archive_repo_url or archive_repo
+        if not archive_repo_url and not _web_url(remote_url) and not Path(remote_url).is_absolute():
+            origin = subprocess.run(
+                ["git", "remote", "get-url", "origin"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            web = _web_url(origin.stdout.strip(), origin=True) if origin.returncode == 0 else None
+            host = urlsplit(web).netloc if web else "github.com"
+            remote_url = urlunsplit(("https", host, f"/{archive_repo}.git", "", ""))
+        _web_url(remote_url)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             arch = Path(tmpdir) / "archive"
@@ -467,8 +514,8 @@ def apply_archive(
             )
             archive_sha = git(arch, "rev-parse", "HEAD").strip()
 
-        permalink_prefix = f"https://github.com/{archive_repo}/blob/{archive_sha}"
-        candidate_to_dest = {rel: f"{permalink_prefix}/{rel}" for rel in candidates}
+        permalink_prefix = _permalink_prefix(remote_url, archive_sha)
+        candidate_to_dest = {rel: f"{permalink_prefix}/{quote(rel)}" for rel in candidates}
         is_external = True
         archive_target = f"{archive_repo}@{archive_sha[:8]}"
     else:

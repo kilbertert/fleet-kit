@@ -18,9 +18,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from .config import load_policy
+from .config import load_policy, read_blocks
 from .matcher import path_matches
 
 ADR_FILENAME_RE = re.compile(r"^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
@@ -114,6 +112,47 @@ def _classify_inline_status(raw: str) -> str:
     return "active"
 
 
+_POLICY_KEY = re.compile(
+    r"""["']?(?:status|hold|code|supersedes|superseded_by|expires_after|"""
+    r"""last_reviewed|review_cycle_days)["']?\s*:"""
+)
+
+
+def _frontmatter(lines):
+    # Horizontal rules and site templates aren't necessarily YAML. Never discard policy keys.
+    lines = [re.sub(r"""^(\s*)(["'])([\w.-]+)\2\s*:""", r"\1\3:", s) for s in lines]
+    try:
+        fm = read_blocks("\n".join(lines))
+    except ValueError:
+        policy = []
+        keep = False
+        for line in lines:
+            if line.lstrip().startswith("{") and _POLICY_KEY.search(line):
+                raise ValueError("unsupported inline policy mapping") from None
+            if line and not line[0].isspace() and not line.startswith("- "):
+                keep = bool(_POLICY_KEY.match(line))
+            if not keep and _POLICY_KEY.match(line.lstrip()):
+                raise ValueError("ambiguous policy metadata") from None
+            if keep:
+                policy.append(line)
+        fm = read_blocks("\n".join(policy))
+    if "status" in fm and (not isinstance(fm["status"], str) or not fm["status"].strip()):
+        raise ValueError("invalid status metadata")
+    if "hold" in fm and not isinstance(fm["hold"], bool):
+        raise ValueError("invalid hold metadata")
+    if "code" in fm:
+        code = fm["code"]
+        if isinstance(code, dict):
+            paths = code.get("paths", [])
+        elif isinstance(code, list):
+            paths = code
+        else:
+            paths = None
+        if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
+            raise ValueError("invalid code.paths metadata")
+    return fm
+
+
 def parse_doc_metadata(text: str) -> dict[str, Any]:
     """解析可选 YAML frontmatter 与既有中英文状态行；不强迫存量文档改写格式。"""
     clean = text.lstrip("\ufeff")
@@ -121,18 +160,14 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
     fm: dict[str, Any] = {}
     body_lines = lines
     if lines and lines[0].strip() == "---":
-        try:
-            end_idx = lines.index("---", 1)
-        except ValueError:
-            end_idx = -1
-        if end_idx > 0:
-            try:
-                loaded = yaml.safe_load("\n".join(lines[1:end_idx]))
-            except yaml.YAMLError:
-                loaded = None
-            if isinstance(loaded, dict):
-                fm = loaded
-            body_lines = lines[end_idx + 1 :]
+        end_idx = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+        if end_idx is None:
+            if any(_POLICY_KEY.match(line.lstrip()) for line in lines[1:]):
+                raise ValueError("unterminated policy metadata")
+        else:
+            fm = _frontmatter(lines[1:end_idx])
+            if fm:
+                body_lines = lines[end_idx + 1 :]
 
     title = next(
         (line.strip().lstrip("# ").strip() for line in body_lines if line.startswith("# ")), ""
@@ -166,20 +201,27 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
     if isinstance(supersedes_raw, (str, int)):
         supersedes_raw = [supersedes_raw]
     supersedes = [n for item in supersedes_raw if (n := _normalize_adr_number(item)) is not None]
+    if len(supersedes) != len(supersedes_raw):
+        raise ValueError("invalid supersedes metadata")
 
     superseded_by_raw = fm.get("superseded_by")
     superseded_by = (
         _normalize_adr_number(superseded_by_raw) if superseded_by_raw is not None else None
     )
+    if superseded_by_raw is not None and superseded_by is None:
+        raise ValueError("invalid superseded_by metadata")
 
     expires_after = parse_iso_date(fm.get("expires_after"))
     last_reviewed = parse_iso_date(fm.get("last_reviewed"))
-    review_cycle_raw = fm.get("review_cycle_days")
-    review_cycle_days = (
-        int(review_cycle_raw)
-        if isinstance(review_cycle_raw, int) and review_cycle_raw > 0
-        else None
-    )
+    if (fm.get("expires_after") is not None and expires_after is None) or (
+        fm.get("last_reviewed") is not None and last_reviewed is None
+    ):
+        raise ValueError("invalid lifecycle date")
+    review_cycle_days = fm.get("review_cycle_days")
+    if review_cycle_days is not None and (
+        type(review_cycle_days) is not int or review_cycle_days <= 0
+    ):
+        raise ValueError("invalid review_cycle_days metadata")
 
     return {
         "has_frontmatter": bool(fm),
@@ -239,7 +281,7 @@ def find_broken_adr_links(
         text = path.read_text(encoding="utf-8", errors="ignore")
         for match in MD_LINK_RE.finditer(text):
             target = match.group(1).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "file://", "mailto:", "#")):
                 continue
             path_part = target.split("#", 1)[0]
             if not path_part:
@@ -277,6 +319,17 @@ def _llmdoc_impact_report(root: Path, llmdoc_dir: Path, merge_base: str) -> dict
     changed = set(git(root, "diff", "--name-only", "--no-renames", "-z", merge_base).split("\0"))
     changed.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     changed.discard("")
+    ignore = root / ".llmdocignore"
+    patterns_ignore = (
+        [
+            s.strip()
+            for s in ignore.read_text(encoding="utf8").splitlines()
+            if s.strip() and not s.lstrip().startswith("#")
+        ]
+        if ignore.is_file()
+        else []
+    )
+    unmapped = {p for p in changed if not any(path_matches(p, g) for g in patterns_ignore)}
     affected: list[dict[str, Any]] = []
     for doc in sorted(llmdoc_dir.rglob("*.mdx")):
         meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
@@ -285,13 +338,14 @@ def _llmdoc_impact_report(root: Path, llmdoc_dir: Path, merge_base: str) -> dict
             continue
         matches = {path for path in changed for pat in patterns if path_matches(path, pat)}
         if matches:
+            unmapped.difference_update(matches)
             affected.append(
                 {
                     "document": doc.relative_to(root).as_posix(),
                     "changed_sources": sorted(matches),
                 }
             )
-    return {"affected": affected}
+    return {"affected": affected, "unmapped": sorted(unmapped)}
 
 
 def _llmdoc_drift_report(root: Path, policy: dict[str, Any]) -> list[dict[str, Any]]:
@@ -660,11 +714,16 @@ def check_pr(
 
     # 5) llmdoc impact & missing code.paths advisory (optional)
     llmdoc_dir = root / llmdoc_cfg["dir"]
-    if llmdoc_cfg["enabled"] and llmdoc_dir.is_dir() and any(llmdoc_dir.rglob("*.mdx")):
-        try:
-            llmdoc_impact = _llmdoc_impact_report(root, llmdoc_dir, merge_base)
-        except (subprocess.CalledProcessError, ValueError, OSError, yaml.YAMLError):
-            llmdoc_impact = None
+    if llmdoc_cfg["enabled"] and llmdoc_dir.is_dir():
+        llmdoc_impact = _llmdoc_impact_report(root, llmdoc_dir, merge_base)
+        if unmapped := llmdoc_impact["unmapped"]:
+            advisories.append(
+                {
+                    "code": "llmdoc_unmapped",
+                    "unmapped": unmapped,
+                    "message": "未映射变更: " + ", ".join(unmapped),
+                }
+            )
         if llmdoc_impact and llmdoc_impact.get("affected"):
             affected_count = len(llmdoc_impact["affected"])
             advisories.append(

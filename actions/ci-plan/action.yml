@@ -20,6 +20,12 @@ inputs:
     default: "22"
 
 outputs:
+  mode:
+    description: "Execution mode"
+    value: ${{ steps.plan.outputs.mode }}
+  run_tests:
+    description: "Whether to run the test or build job"
+    value: ${{ steps.plan.outputs.run_tests }}
   tier:
     description: "Resolved test tier (full or docs)"
     value: ${{ steps.plan.outputs.tier }}
@@ -52,7 +58,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        python3 "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
+        python3 -IS "${ACTION_PATH}/../../packages/fleet_core/ci_gate.py" \
           --config "$CONFIG_PATH" \
           --plan \
           --base "$BASE_SHA" \

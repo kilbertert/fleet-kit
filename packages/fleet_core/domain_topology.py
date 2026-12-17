@@ -29,7 +29,18 @@ def _git(repo, *args, optional=False):
     return os.fsdecode(p.stdout)
 
 
-def _changed(repo, base, committed_only, enforce):
+def default_ref(repo, branch):
+    if not branch:
+        return None
+    remote = "origin/" + branch
+    if _git(repo, "rev-parse", "--verify", "--end-of-options", remote + "^{commit}", optional=True):
+        return remote
+    return branch
+
+
+def _changed(repo, base, committed_only, enforce, cfg=None):
+    if base is None:
+        base = default_ref(repo, (cfg or {}).get("default_branch"))
     if base is not None:
         if not base.strip():
             raise FleetConfigError("--base requires a non-empty git ref")
@@ -352,7 +363,8 @@ def main(argv=None) -> int:
             raise FleetConfigError("--plan-json requires --classify")
         if a.allow_path and (not a.enforce or a.paths is not None or a.committed_only):
             raise FleetConfigError("--allow-path requires --enforce on the complete Git change set")
-        topo = load_fleet_config(a.repo, a.config).get("domain_topology")
+        cfg = load_fleet_config(a.repo, a.config)
+        topo = cfg.get("domain_topology")
         if topo is None:
             if a.enforce or a.summary or a.plan_json is not None:
                 raise FleetConfigError(f'"domain_topology" is not configured in {a.config}')
@@ -374,7 +386,7 @@ def main(argv=None) -> int:
             elif a.paths is not None:
                 paths = sorted(s.strip() for s in a.paths.split(",") if s.strip())
             else:
-                paths = _changed(a.repo, a.base, a.committed_only, a.enforce)
+                paths = _changed(a.repo, a.base, a.committed_only, a.enforce, cfg)
             if a.enforce:
                 errors = enforce_write_scope(topo, paths, allow, a.allow_serial)
                 if a.allow_path:

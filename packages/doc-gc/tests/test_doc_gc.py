@@ -1,12 +1,25 @@
 """Run the public lifecycle commands against a disposable tracked document."""
 
 import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import chdir
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fleet_doc_gc.cli import main
 
 
-def test_document_lifecycle(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+class LifecycleTest(unittest.TestCase):
+    def test_document_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            _document_lifecycle(Path(tmp))
+
+
+def _document_lifecycle(tmp_path):
 
     def git(*args):
         subprocess.run(["git", *args], check=True)
@@ -31,3 +44,7 @@ def test_document_lifecycle(tmp_path, monkeypatch):
     assert main([*args, "--apply"]) == 0 and not old.exists()
     (archived,) = (docs / "_archive").rglob("old.md")
     assert archived.read_text() == content
+
+
+if __name__ == "__main__":
+    unittest.main()

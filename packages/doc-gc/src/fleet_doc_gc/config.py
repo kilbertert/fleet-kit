@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,22 @@ DEFAULT_THRESHOLDS: dict[str, int] = {
 }
 
 DEFAULT_CODE_PREFIXES = [
+    "packages/",
+    "plugins/",
+    "integrations/",
+    "pages/",
+    "components/",
+    "store/",
+    "cmd/",
+    "pkg/",
+    "internal/",
+    "lib/",
+    "apps/",
+    "server/",
+    "client/",
+    "frontend/",
+    "backend/",
+    "api/",
     "src/",
     "services/",
     "app/",
@@ -31,6 +48,106 @@ DEFAULT_CODE_PREFIXES = [
 ]
 DEFAULT_DOC_SCAN_PREFIXES = ["docs/", "deploy/", "ops/", "llmdoc/"]
 DEFAULT_DOC_ROOT_FILES = ["README.md", "AGENTS.md", "CLAUDE.md", "GLOSSARY.md"]
+
+
+_QUOTED = r""""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"""
+
+
+def _scalar(raw):
+    raw = re.sub(_QUOTED + r"|(\s+#.*)", lambda m: "" if m[1] else m[0], raw).strip()
+    if raw.startswith('"'):
+        return json.loads(raw)
+    if raw.startswith("'"):
+        if not raw.endswith("'"):
+            raise ValueError("unclosed quote")
+        return raw[1:-1].replace("''", "'")
+    if raw.startswith("["):
+        if not raw.endswith("]"):
+            raise ValueError("unclosed sequence")
+        values = []
+        start = 1
+        for token in re.finditer(_QUOTED + r"|,", raw):
+            if token[0] == ",":
+                part = raw[start : token.start()].strip()
+                if not part:
+                    raise ValueError("empty sequence item")
+                values.append(_scalar(part))
+                start = token.end()
+        if part := raw[start:-1].strip():
+            values.append(_scalar(part))
+        return values
+    if raw.isdecimal():
+        return int(raw)
+    if raw.startswith(("!", "&", "{")) or re.fullmatch(r"\*[\w-]+", raw):
+        raise ValueError("unsupported YAML value")
+    return {"true": True, "false": False, "null": None, "~": None}.get(raw.lower(), raw)
+
+
+def read_blocks(source):
+    """Restricted YAML: block mappings/sequences, literal blocks and scalar lists."""
+    rows = []
+    lines = source.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+        i += 1
+        body = line.lstrip()
+        if not body or body.startswith("#"):
+            continue
+        indent = len(line) - len(body)
+        if body.startswith("- "):
+            rows.append((indent, "-", None))
+            indent += 2
+            body = body[2:].strip()
+        match = re.fullmatch(r"([\w.-]+):(?:\s+(.*))?", body)
+        if not match:
+            rows.append((indent, None, _scalar(body)))
+            continue
+        key, raw = match.groups()
+        value = None
+        if raw in ("|", "|-", "|+", ">", ">-", ">+"):
+            start = i
+            while i < len(lines) and (
+                not lines[i].strip() or lines[i].startswith(" " * (indent + 1))
+            ):
+                i += 1
+            value = "\n".join(lines[start:i])
+        elif raw and not raw.startswith("#"):
+            value = _scalar(raw)
+        rows.append((indent, key, value))
+
+    def block(i):
+        level, first, _ = rows[i]
+        if first is None:
+            return rows[i][2], i + 1
+        result = [] if first == "-" else {}
+        while i < len(rows) and rows[i][0] == level:
+            _, key, value = rows[i]
+            if first == "-" and key != "-":
+                break
+            if not key or (key == "-") != (first == "-"):
+                raise ValueError(f"invalid block entry {key}")
+            i += 1
+            if (
+                value is None
+                and i < len(rows)
+                and (rows[i][0] > level or key != "-" and rows[i][:2] == (level, "-"))
+            ):
+                value, i = block(i)
+            if key == "-":
+                result.append(value)
+            elif key in result:
+                raise ValueError(f"duplicate key {key}")
+            else:
+                result[key] = value
+        return result, i
+
+    if not rows:
+        return {}
+    result, end = block(0)
+    if end != len(rows) or not isinstance(result, dict):
+        raise ValueError("invalid mapping or indentation")
+    return result
 
 
 def _normalize_prefix(prefix: str) -> str:

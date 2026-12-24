@@ -219,7 +219,11 @@ def _validate_optional(config, policy):
             if group == "rules":
                 if "forbid" not in entry and "allow_only_internal" not in entry:
                     raise FleetConfigError("empty import rule")
-                _string(entry.get("from", entry.get("module")), "from")
+                src_from = entry.get("from", entry.get("module"))
+                if isinstance(src_from, list):
+                    _strings(src_from, "from", nonempty=True)
+                else:
+                    _string(src_from, "from")
                 for key in ("forbid", "allow_only_internal"):
                     _strings(entry.get(key, []), key)
             else:
@@ -307,7 +311,12 @@ def scan_python_forbidden_imports(
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
-                base = resolve_name("." * node.level + (node.module or ""), package)
+                eff_package = package
+                if not eff_package and node.level > 0:
+                    ancestors = source.parent.parents
+                    base_parent = ancestors[min(node.level, len(ancestors) - 1)]
+                    eff_package = ".".join(source.parent.relative_to(base_parent).parts)
+                base = resolve_name("." * node.level + (node.module or ""), eff_package)
                 names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
             else:
                 continue

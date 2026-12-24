@@ -56,7 +56,9 @@ _QUOTED = r""""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"""
 def _scalar(raw):
     raw = re.sub(_QUOTED + r"|(\s+#.*)", lambda m: "" if m[1] else m[0], raw).strip()
     if raw.startswith('"'):
-        return json.loads(raw)
+        # YAML allows \' inside double-quoted strings; JSON does not.
+        normalized = re.sub(r"(?<!\\)((?:\\\\)*)\\'", r"\1'", raw)
+        return json.loads(normalized)
     if raw.startswith("'"):
         if not raw.endswith("'"):
             raise ValueError("unclosed quote")
@@ -95,6 +97,9 @@ def read_blocks(source):
         if not body or body.startswith("#"):
             continue
         indent = len(line) - len(body)
+        if body == "-":
+            rows.append((indent, "-", None))
+            continue
         if body.startswith("- "):
             rows.append((indent, "-", None))
             indent += 2
@@ -105,7 +110,7 @@ def read_blocks(source):
             continue
         key, raw = match.groups()
         value = None
-        if raw in ("|", "|-", "|+", ">", ">-", ">+"):
+        if raw and re.fullmatch(r"[|>][+-]?(?:\s+#.*)?", raw):
             start = i
             while i < len(lines) and (
                 not lines[i].strip() or lines[i].startswith(" " * (indent + 1))
@@ -179,7 +184,7 @@ def load_policy(root: Path, config_path: str | Path = "docs/doc-lifecycle.json")
     thresholds = dict(DEFAULT_THRESHOLDS)
     if isinstance(raw.get("thresholds"), dict):
         for k, v in raw["thresholds"].items():
-            if isinstance(v, int):
+            if isinstance(v, int) and not isinstance(v, bool):
                 thresholds[k] = v
     policy["thresholds"] = thresholds
 

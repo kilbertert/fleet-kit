@@ -8,11 +8,13 @@ if __name__ == "__main__" and not __package__:
 
 
 import argparse
+import io
 import json
 import os
 import re
 import select
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,23 +23,70 @@ from .config import DOMAIN_ID_RE, VALID_ROLES
 SAFE_PATH = re.compile(r"[A-Za-z0-9._/@*?-]{1,120}")
 SAFE_ROOT = re.compile(r"(?:/[^\x00-\x1f\"`$;|&<>\\]*|[A-Za-z]:[\\/][^\x00-\x1f\"`$;|&<>]*)")
 DEFAULT = ".fleet-kit.json"
+_MAX_PAYLOAD_BYTES = 1024 * 1024
+_READ_TIMEOUT_SECONDS = 0.250
+
+
+def _read_payload_threaded():
+    """Bounded daemon-thread stdin reader for Windows pipes (where select/set_blocking fail)."""
+    result = {}
+    done = threading.Event()
+    stream = sys.stdin
+
+    def _worker():
+        data = bytearray()
+        try:
+            try:
+                fd = stream.fileno()
+            except (AttributeError, OSError, io.UnsupportedOperation, ValueError):
+                fd = None
+            if fd is not None:
+                while len(data) < _MAX_PAYLOAD_BYTES:
+                    chunk = os.read(fd, min(65536, _MAX_PAYLOAD_BYTES - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    try:
+                        value = json.loads(data)
+                    except (UnicodeError, ValueError):
+                        continue
+                    if isinstance(value, dict):
+                        result.update(value)
+                    return
+            else:
+                raw = stream.read(_MAX_PAYLOAD_BYTES)
+                if raw:
+                    value = json.loads(raw)
+                    if isinstance(value, dict):
+                        result.update(value)
+        except (OSError, UnicodeError, ValueError):
+            pass
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    done.wait(_READ_TIMEOUT_SECONDS)
+    return result
 
 
 def _payload():
-    if os.name == "nt" or sys.stdin.isatty():
+    if sys.stdin is None or sys.stdin.isatty():
         return {}
+    if os.name == "nt":
+        return _read_payload_threaded()
     fd = sys.stdin.fileno()
-    deadline = time.monotonic() + 0.250
+    deadline = time.monotonic() + _READ_TIMEOUT_SECONDS
     data = bytearray()
     orig = os.get_blocking(fd)
     try:
         os.set_blocking(fd, False)
-        while len(data) < 1024 * 1024:
+        while len(data) < _MAX_PAYLOAD_BYTES:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
                 break
             try:
-                chunk = os.read(fd, min(65536, 1024 * 1024 - len(data)))
+                chunk = os.read(fd, min(65536, _MAX_PAYLOAD_BYTES - len(data)))
             except (BlockingIOError, InterruptedError):
                 continue
             if not chunk:

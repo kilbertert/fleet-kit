@@ -9,6 +9,7 @@ if __name__ == "__main__" and not __package__:
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,22 @@ from pathlib import Path
 from . import arch_fitness, ci_gate, conflict_surface, domain_topology, workspace_hygiene
 from .adr_check import run_adr_check
 from .config import FleetConfigError, load_fleet_config
+
+
+def _bash_executable() -> str:
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.getenv(env_key)
+            if not base:
+                continue
+            for rel in ("Git/bin/bash.exe", "Git/usr/bin/bash.exe", "Programs/Git/bin/bash.exe"):
+                candidate = Path(base) / rel
+                if candidate.is_file():
+                    return str(candidate)
+        found = shutil.which("bash")
+        if found and not found.lower().endswith(r"\system32\bash.exe"):
+            return found
+    return shutil.which("bash") or "bash"
 
 
 def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json") -> int:
@@ -66,19 +83,18 @@ def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json"
             errors := conflict_surface.check(repo, cfg["conflict_surface"])
         ):
             raise FleetConfigError("\n".join(errors))
-        if policy.keys() & {
-            "forbidden_tracked_paths",
-            "workspace_skills",
-            "lessons_check",
-            "commit_ledger",
-        }:
-            if errors := workspace_hygiene.check(repo, policy, base, all=all):
-                raise FleetConfigError("\n".join(errors))
+        hygiene_policy = policy.copy()
+        hygiene_policy.setdefault("forbidden_tracked_paths", [".sdlc-run", ".cache/sdlc"])
+        hygiene_policy.setdefault("workspace_skills", "auto")
+        hygiene_policy.setdefault("lessons_check", (repo / "LESSONS.md").is_file())
+        if errors := workspace_hygiene.check(repo, hygiene_policy, base, all=all):
+            raise FleetConfigError("\n".join(errors))
         if "architecture" in cfg and (errors := arch_fitness.check(repo, cfg["architecture"])):
             raise FleetConfigError("\n".join(errors))
+        bash = _bash_executable()
         for cmd in policy.get("custom_checks", []):
             print(f"policy-gate: running custom check: {cmd}", flush=True)
-            code = subprocess.run(["bash", "-euo", "pipefail", "-c", cmd], cwd=repo).returncode
+            code = subprocess.run([bash, "-euo", "pipefail", "-c", cmd], cwd=repo).returncode
             if code:
                 print(f"policy-gate: custom check failed ({code}): {cmd}", file=sys.stderr)
                 return code if code > 0 else 1

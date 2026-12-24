@@ -75,16 +75,19 @@ def self_check(repo, cfg):
                 raise FleetConfigError(f"docs test selection misses reader: {path}")
 
 
-def visible_files(root):
-    """Use the Git inventory, including visible untracked files, even in a subdirectory."""
+def visible_files(root, *, include_untracked=True):
+    """Use the Git inventory, never hiding tracked files behind build-dir heuristics."""
     root = Path(root).resolve()
     if not root.is_dir():
         raise ValueError(f"missing directory: {root}")
     if (_git(root, "rev-parse", "--is-inside-work-tree", optional=True) or "").strip() == "true":
-        paths = _git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
-        for name in dict.fromkeys(paths.split("\0")):
-            if not name or IGNORED.intersection(Path(name).parts):
-                continue
+        candidates = [name for name in _git(root, "ls-files", "--cached", "-z").split("\0") if name]
+        if include_untracked:
+            others = _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+            candidates.extend(
+                name for name in others if name and not IGNORED.intersection(Path(name).parts)
+            )
+        for name in dict.fromkeys(candidates):
             path = root / name
             if not path.is_symlink() and path.is_file() and path.resolve() == path:
                 yield path
@@ -97,7 +100,7 @@ def visible_files(root):
                 yield path
 
 
-def collect_files(repo, cfg, docs=False):
+def collect_files(repo, cfg, docs=False, *, include_untracked=True):
     repo = Path(repo).resolve()
 
     def matcher(globs):
@@ -116,11 +119,11 @@ def collect_files(repo, cfg, docs=False):
             files.add(root.relative_to(repo).as_posix())
             continue
         if root.is_dir():
-            for path in visible_files(root):
+            for path in visible_files(root, include_untracked=include_untracked):
                 rel = path.relative_to(repo).as_posix()
                 if include(rel):
                     files.add(rel)
-    files = {f for f in files if not exclude(f) and not IGNORED.intersection(Path(f).parts)}
+    files = {f for f in files if not exclude(f)}
     if docs and cfg["docs_test_pattern"]:
         rx = re.compile(cfg["docs_test_pattern"])
         files = {
@@ -251,6 +254,9 @@ def parse_junit_xml(data):
                 tags.add(node.tag)
                 if node.tag in outcome_tags:
                     owned_nodes.add(node)
+        status = (case.attrib.get("status") or "").strip().lower()
+        if status in ("skipped", "disabled", "ignored"):
+            tags.add("skipped")
         case_outcomes[case] = tags
         if "testcase" in tags:
             raise ValueError("nested testcase")
@@ -262,9 +268,15 @@ def parse_junit_xml(data):
     for suite in root.iter():
         if suite.tag not in {"testsuite", "testsuites"}:
             continue
+        actual = sum(1 for _ in suite.iter("testcase"))
+        suite_errors = sum("error" in case_outcomes[c] for c in suite.iter("testcase"))
         if "tests" in suite.attrib:
             reported_tests = int(suite.attrib["tests"])
-            if not 0 <= reported_tests <= sum(1 for _ in suite.iter("testcase")):
+            if (
+                reported_tests < 0
+                or reported_tests > actual
+                or (suite_errors == 0 and reported_tests != actual)
+            ):
                 raise ValueError("tests counter conflicts with testcase evidence")
         for attr, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
             if attr in suite.attrib:
@@ -437,11 +449,20 @@ def main(argv=None):
             entries = {"count": len(result["files"])}
             listing = "".join(f + "\n" for f in result["files"])
             if args.format == "maven-test-filter" and result["files"]:
-                names = [Path(f).stem for f in result["files"]]
-                counts = Counter(Path(f).stem for f in collect_files(repo, cfg))
+
+                def _maven_name(rel):
+                    marker = "src/test/java/"
+                    if marker in rel:
+                        sub = rel.split(marker, 1)[1]
+                        if sub.endswith(".java"):
+                            return sub[:-5].replace("/", ".")
+                    return Path(rel).stem
+
+                names = [_maven_name(f) for f in result["files"]]
+                counts = Counter(_maven_name(f) for f in collect_files(repo, cfg))
                 if any(counts[name] > 1 for name in names):
                     raise ValueError("ambiguous Maven test class; split module test roots")
-                if any(not re.fullmatch(r"[\w$]+", name) for name in names):
+                if any(not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", name) for name in names):
                     raise ValueError("invalid Maven test class")
                 listing = ",".join(names) + "\n"
             if args.output_file:

@@ -29,6 +29,9 @@ jobs:
     name: Weekly doc autovacuum
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: doc-lifecycle-maintenance-ledger
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write

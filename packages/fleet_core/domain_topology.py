@@ -210,11 +210,7 @@ def _classify_plan(repo, topo, paths, raw):
         outcomes.add(outcome)
         assigned.update(files)
 
-    if (
-        len(outcomes) >= 2
-        and plan["kernel_contract"]
-        and classify_paths(topo, assigned)["touched_kernel"]
-    ):
+    if len(outcomes) >= 2 and plan["kernel_contract"] and conflict is None:
         conflict = "kernel-contract-paths"
     parallel = len(outcomes) >= 2 and conflict is None
     return {

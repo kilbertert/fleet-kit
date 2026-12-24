@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from .config import load_policy, save_policy_updates
-from .lifecycle import find_broken_adr_links, git, parse_doc_metadata
+from .lifecycle import _parse_md_target, find_broken_adr_links, git, parse_doc_metadata
 
 MD_LINK_RE = re.compile(r"(\[[^\]]*\])\(([^)]+)\)")
 
@@ -153,11 +153,10 @@ def _find_link_rewrite_targets(
         text = path.read_text(encoding="utf-8", errors="ignore")
         needs = False
         for m in MD_LINK_RE.finditer(text):
-            target = m.group(2).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            path_part = target.split("#", 1)[0]
-            if not path_part:
+            path_part, _, _ = _parse_md_target(m.group(2))
+            if not path_part or path_part.startswith(
+                ("http://", "https://", "file://", "mailto:", "#")
+            ):
                 continue
             try:
                 resolved = (path.parent / path_part).resolve().relative_to(root_resolved).as_posix()
@@ -243,12 +242,11 @@ def _rewrite_links(
 
         def repl_link(match: re.Match[str], src_path: Path = path) -> str:
             label, raw_target = match.group(1), match.group(2).strip()
-            if raw_target.startswith(("http://", "https://", "mailto:", "#")):
-                return match.group(0)
-            parts = raw_target.split("#", 1)
-            path_part = parts[0]
-            frag = f"#{parts[1]}" if len(parts) == 2 else ""
-            if not path_part:
+            wrapped = raw_target.startswith("<") and ">" in raw_target
+            path_part, frag, title = _parse_md_target(raw_target)
+            if not path_part or path_part.startswith(
+                ("http://", "https://", "file://", "mailto:", "#")
+            ):
                 return match.group(0)
             try:
                 resolved = (
@@ -258,10 +256,10 @@ def _rewrite_links(
                 return match.group(0)
             if resolved in candidate_to_dest:
                 dest = candidate_to_dest[resolved]
-                if is_external_url:
-                    return f"{label}({dest}{frag})"
                 rel_href = Path(os.path.relpath(root / dest, start=src_path.parent)).as_posix()
-                return f"{label}({rel_href}{frag})"
+                href = f"{dest}{frag}" if is_external_url else f"{rel_href}{frag}"
+                formatted = f"<{href}>" if wrapped else href
+                return f"{label}({formatted}{title})"
             return match.group(0)
 
         updated = MD_LINK_RE.sub(repl_link, orig)

@@ -41,7 +41,7 @@ jobs:
 
       - name: Run fleet-kit doc-gc check-pr
         env:
-          PR_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
+          PR_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CONFIG_PATH: ${{ inputs.config_path }}
           FLEET_KIT_REF: ${{ inputs.fleet_kit_ref }}
         run: |

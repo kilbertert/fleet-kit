@@ -57,7 +57,16 @@ def _normalize(pr):
             type(source) is int and type(target) is int and source == target > 0
         ),
         author={"login": author.get("username")} if isinstance(author, dict) else None,
-        labels=[{"name": name} for name in labels] if isinstance(labels, list) else None,
+        labels=(
+            [
+                {"name": item["name"]}
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+                else ({"name": item} if isinstance(item, str) else item)
+                for item in labels
+            ]
+            if isinstance(labels, list)
+            else None
+        ),
         assignees=pr.get("assignees"),
     )
 

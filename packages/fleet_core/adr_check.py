@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .config import FleetConfigError
 from .domain_topology import _git
+from .workspace_hygiene import placeholder
 
 NAME = re.compile(r"([0-9]{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 ALT = r"alternatives\b|备选方案|替代方案|被否"
@@ -36,16 +37,29 @@ SOURCE_SHAPED = re.compile(
     r"|^\.claude/skills/"
 )
 WAIVER = re.compile(r"^\s*No-ADR:\s*(\S.*)$", re.I | re.M)
+DRAFT_TITLE = re.compile(
+    r"^#\s*(?:[\[(【（]?\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*[\])】）]?(?:\s*[:：\-—]|\s|$)"
+    r"|.*[\[(【（]\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*[\])】）]"
+    r"|.*[-—]\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*$)",
+    re.I,
+)
 
 
 def _prose(raw):
-    fence = comment = False
+    fence = None
+    comment = False
     for line in raw.split("\n"):
-        if re.match(r"^\s{0,3}```", line):
-            fence = not fence
-        elif fence:
+        if fence:
+            if re.match(rf"^\s{{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*$", line):
+                fence = None
             continue
-        elif comment:
+        if m := re.match(r"^\s{0,3}(`{3,}|~{3,})", line):
+            if m[1][0] == "`" and "`" in line[m.end() :]:
+                pass
+            else:
+                fence = m[1]
+                continue
+        if comment:
             comment = "-->" not in line
         elif "<!--" in line:
             comment = "-->" not in line
@@ -90,7 +104,8 @@ def _coverage(repo, mb, failures, notes):
         source = [p for p in changed if SOURCE_SHAPED.search(p)]
         if not structure and not (source and re.match(r"^(?:feat|fix)(?:\(|!|:)", subject)):
             continue
-        if waiver := WAIVER.search(body.partition("\n")[2]):
+        waiver = WAIVER.search(body.partition("\n")[2])
+        if waiver and not placeholder(waiver[1].strip()):
             waived += 1
             notes.append(f'{sha[:8]} — "{subject}": waived ({waiver[1].strip()})')
         else:
@@ -167,7 +182,7 @@ def run_adr_check(repo=None, base=None, *, all=False) -> int:
             raw = (directory / name).read_text(encoding="utf-8-sig")
             lines = list(_prose(raw))
             title = next((s for s in lines if re.match(r"^#\s", s)), "")
-            if re.search(r"draft|proposed|wip|草稿|提案|拟议", title, re.I):
+            if DRAFT_TITLE.match(title.strip()):
                 drafts += 1
                 continue
             fm = re.match(r"^---\n(.*?)\n---", raw, re.S)

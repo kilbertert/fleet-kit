@@ -24,7 +24,12 @@ from .matcher import path_matches
 ADR_FILENAME_RE = re.compile(r"^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 INLINE_STATUS_RE = re.compile(r"^(?:\*\*)?(?:Status|状态)(?:\*\*)?\s*[:：]\s*(.+)$", re.I)
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-DRAFT_TITLE_RE = re.compile(r"(?:draft|proposed|wip|草稿|提案|拟议)", re.I)
+DRAFT_TITLE_RE = re.compile(
+    r"^(?:[\[(【（]?\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*[\])】）]?(?:\s*[:：\-—]|\s|$)"
+    r"|.*[\[(【（]\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*[\])】）]"
+    r"|.*[-—]\s*(?:draft|proposed|wip|草稿|提案|拟议)\s*$)",
+    re.I,
+)
 DATED_FILENAME_RE = re.compile(r"(?:^|[-_])(20\d{2}-\d{2}-\d{2})(?:[-_.]|$)")
 
 TOMBSTONE_STATUSES = frozenset({"superseded", "deprecated", "withdrawn", "retired"})
@@ -71,6 +76,37 @@ def parse_iso_date(value: Any) -> date | None:
             except ValueError:
                 return None
     return None
+
+
+def _parse_md_target(raw_target: str) -> tuple[str, str, str]:
+    """Split a Markdown link destination into (href, fragment, trailing_title)."""
+    text = raw_target.strip()
+    if text.startswith("<"):
+        end = text.find(">")
+        if end > 0:
+            href_full = text[1:end].strip()
+            title = text[end + 1 :]
+        else:
+            href_full = text
+            title = ""
+    else:
+        m = re.match(r"^(\S+)(.*)$", text)
+        if not m:
+            return "", "", ""
+        href_full, title = m.group(1), m.group(2)
+    if "#" in href_full:
+        path_part, frag = href_full.split("#", 1)
+        return path_part, f"#{frag}", title
+    return href_full, "", title
+
+
+def _referenced_adr_numbers(text: str) -> set[str]:
+    nums: set[str] = set()
+    for m in re.finditer(r"(?<![A-Za-z0-9])(?:ADR[- ]?)?0*(\d{1,4})(?!\d)", text, re.I):
+        if re.match(r"-\d{2}-\d{2}", text[m.end() : m.end() + 6]):
+            continue
+        nums.add(f"{int(m.group(1)):04d}")
+    return nums
 
 
 def _normalize_adr_number(value: Any) -> str | None:
@@ -143,7 +179,9 @@ def _frontmatter(lines):
     if "code" in fm:
         code = fm["code"]
         if isinstance(code, dict):
-            paths = code.get("paths", [])
+            paths = code.get("paths")
+            if paths is None:
+                paths = []
         elif isinstance(code, list):
             paths = code
         else:
@@ -223,6 +261,16 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
     ):
         raise ValueError("invalid review_cycle_days metadata")
 
+    raw_code = fm.get("code")
+    code_paths = (raw_code.get("paths") or []) if isinstance(raw_code, dict) else []
+    spec_code_paths = raw_code if isinstance(raw_code, list) else []
+    raw_related = fm.get("related")
+    related_paths = (
+        [p for p in raw_related if isinstance(p, str) and p.strip()]
+        if isinstance(raw_related, list)
+        else []
+    )
+
     return {
         "has_frontmatter": bool(fm),
         "title": title,
@@ -234,9 +282,9 @@ def parse_doc_metadata(text: str) -> dict[str, Any]:
         "last_reviewed": last_reviewed,
         "review_cycle_days": review_cycle_days,
         "hold": bool(fm.get("hold", False)),
-        "code_paths": (fm.get("code") or {}).get("paths", [])
-        if isinstance(fm.get("code"), dict)
-        else [],
+        "code_paths": code_paths,
+        "spec_code_paths": spec_code_paths,
+        "related_paths": related_paths,
     }
 
 
@@ -267,6 +315,7 @@ def find_broken_adr_links(
 ) -> list[dict[str, str]]:
     if not policy["modules"]["adr"]["enabled"]:
         return []
+    root_resolved = root.resolve()
     broken: list[dict[str, str]] = []
     for rel in rel_paths:
         if (
@@ -281,14 +330,14 @@ def find_broken_adr_links(
         text = path.read_text(encoding="utf-8", errors="ignore")
         for match in MD_LINK_RE.finditer(text):
             target = match.group(1).strip()
-            if target.startswith(("http://", "https://", "file://", "mailto:", "#")):
-                continue
-            path_part = target.split("#", 1)[0]
-            if not path_part:
+            path_part, _, _ = _parse_md_target(target)
+            if not path_part or path_part.startswith(
+                ("http://", "https://", "file://", "mailto:", "#")
+            ):
                 continue
             if "adr" in path_part or re.search(r"0\d{3}-", path_part):
                 resolved = (path.parent / path_part).resolve()
-                if not resolved.exists():
+                if not resolved.is_relative_to(root_resolved) or not resolved.exists():
                     broken.append({"source": rel, "target": target})
     return broken
 
@@ -315,10 +364,42 @@ def _pattern_exists_in_repo(root: Path, pattern: str) -> bool:
     return (root / clean).exists()
 
 
-def _llmdoc_impact_report(root: Path, llmdoc_dir: Path, merge_base: str) -> dict[str, Any]:
+def _changed_files(root: Path, merge_base: str) -> set[str]:
     changed = set(git(root, "diff", "--name-only", "--no-renames", "-z", merge_base).split("\0"))
     changed.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     changed.discard("")
+    return changed
+
+
+def _spec_impact_report(root: Path, changed: set[str]) -> list[dict[str, Any]]:
+    spec_dir = root / ".spec"
+    if not spec_dir.is_dir():
+        return []
+    affected: list[dict[str, Any]] = []
+    for spec_doc in sorted(spec_dir.rglob("spec.md")):
+        meta = parse_doc_metadata(spec_doc.read_text(encoding="utf-8", errors="ignore"))
+        patterns = [
+            p
+            for p in (*meta["code_paths"], *meta["spec_code_paths"], *meta["related_paths"])
+            if isinstance(p, str) and p.strip()
+        ]
+        if not patterns:
+            continue
+        matches = {path for path in changed for pat in patterns if path_matches(path, pat)}
+        if matches:
+            affected.append(
+                {
+                    "document": spec_doc.relative_to(root).as_posix(),
+                    "changed_sources": sorted(matches),
+                }
+            )
+    return affected
+
+
+def _llmdoc_impact_report(
+    root: Path, llmdoc_dir: Path, merge_base: str, *, strict: bool = True
+) -> dict[str, Any]:
+    changed = _changed_files(root, merge_base)
     ignore = root / ".llmdocignore"
     patterns_ignore = (
         [
@@ -331,21 +412,112 @@ def _llmdoc_impact_report(root: Path, llmdoc_dir: Path, merge_base: str) -> dict
     )
     unmapped = {p for p in changed if not any(path_matches(p, g) for g in patterns_ignore)}
     affected: list[dict[str, Any]] = []
-    for doc in sorted(llmdoc_dir.rglob("*.mdx")):
-        meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
+    invalid_docs: list[dict[str, str]] = []
+    mdx_files = sorted(llmdoc_dir.rglob("*.mdx")) if llmdoc_dir.is_dir() else []
+    if strict and not mdx_files:
+        invalid_docs.append(
+            {
+                "code": "llmdoc_empty",
+                "path": llmdoc_dir.relative_to(root).as_posix()
+                if llmdoc_dir.is_relative_to(root)
+                else str(llmdoc_dir),
+                "message": "llmdoc 已启用但目录下无任何 .mdx 映射文档",
+            }
+        )
+    for doc in mdx_files:
+        doc_rel = doc.relative_to(root).as_posix()
+        try:
+            meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
+        except ValueError as exc:
+            invalid_docs.append(
+                {
+                    "code": "llmdoc_invalid_frontmatter",
+                    "path": doc_rel,
+                    "message": f"`{doc_rel}` frontmatter 解析失败: {exc}",
+                }
+            )
+            continue
         patterns = [p for p in meta["code_paths"] if isinstance(p, str) and p.strip()]
-        if not patterns:
+        if not meta["has_frontmatter"] or not patterns:
+            if strict:
+                invalid_docs.append(
+                    {
+                        "code": "llmdoc_invalid_frontmatter",
+                        "path": doc_rel,
+                        "message": f"`{doc_rel}` 缺少有效 frontmatter 或 `code.paths` 映射",
+                    }
+                )
             continue
         matches = {path for path in changed for pat in patterns if path_matches(path, pat)}
         if matches:
             unmapped.difference_update(matches)
             affected.append(
                 {
-                    "document": doc.relative_to(root).as_posix(),
+                    "document": doc_rel,
                     "changed_sources": sorted(matches),
                 }
             )
-    return {"affected": affected, "unmapped": sorted(unmapped)}
+    return {"affected": affected, "unmapped": sorted(unmapped), "invalid": invalid_docs}
+
+
+def compute_impact(
+    root: Path,
+    base: str,
+    *,
+    config_path: str | Path = "docs/doc-lifecycle.json",
+) -> dict[str, Any]:
+    """计算相对基线改动所影响的 llmdoc 与 .spec/**/spec.md 文档；llmdoc 损坏时 fail-closed。"""
+    policy = load_policy(root, config_path=config_path)
+    requested = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
+    merge_base = git(root, "merge-base", requested, "HEAD").strip()
+    changed = _changed_files(root, merge_base)
+
+    llmdoc_cfg = policy["modules"]["llmdoc"]
+    affected: list[dict[str, Any]] = []
+    unmapped = set(changed)
+    if llmdoc_cfg["enabled"]:
+        llmdoc_dir = root / llmdoc_cfg["dir"]
+        report = _llmdoc_impact_report(root, llmdoc_dir, merge_base, strict=True)
+        if report["invalid"]:
+            details = "; ".join(item["message"] for item in report["invalid"])
+            raise ValueError(f"llmdoc 映射校验失败: {details}")
+        affected = report["affected"]
+        unmapped = set(report["unmapped"])
+
+    spec_affected = _spec_impact_report(root, changed)
+    for item in spec_affected:
+        unmapped.difference_update(item["changed_sources"])
+
+    return {
+        "mode": "impact",
+        "base_sha": merge_base,
+        "head_sha": git(root, "rev-parse", "HEAD").strip(),
+        "changed": sorted(changed),
+        "affected": affected,
+        "spec_affected": spec_affected,
+        "unmapped": sorted(unmapped),
+    }
+
+
+def render_impact_markdown(data: dict[str, Any]) -> str:
+    lines = ["### 文档影响面分析（`fleet-kit` Doc-GC `impact`）", ""]
+    lines.append(f"- **范围**：`{data['base_sha'][:8]}..{data['head_sha'][:8]}`")
+    lines.append(f"- **变更文件**：`{len(data['changed'])}`")
+    if data["affected"]:
+        lines.extend(["", "#### 受影响 `llmdoc` 文档"])
+        for item in data["affected"]:
+            lines.append(f"- `{item['document']}` ← {', '.join(item['changed_sources'])}")
+    if data["spec_affected"]:
+        lines.extend(["", "#### 受影响 `.spec` 规格文档"])
+        for item in data["spec_affected"]:
+            lines.append(f"- `{item['document']}` ← {', '.join(item['changed_sources'])}")
+    if data["unmapped"]:
+        lines.extend(["", "#### 未映射变更"])
+        for path in data["unmapped"]:
+            lines.append(f"- `{path}`")
+    if not data["affected"] and not data["spec_affected"] and not data["unmapped"]:
+        lines.append("- 本次范围内无受影响或未映射变更。")
+    return "\n".join(lines) + "\n"
 
 
 def _llmdoc_drift_report(root: Path, policy: dict[str, Any]) -> list[dict[str, Any]]:
@@ -625,8 +797,7 @@ def check_pr(
                     target_is_superseded = target_meta["status"] == "superseded"
                     links_back = src_num is not None and (
                         target_meta["superseded_by"] == src_num
-                        or src_num in target_meta["raw_status"]
-                        or str(int(src_num)) in target_meta["raw_status"]
+                        or src_num in _referenced_adr_numbers(target_meta["raw_status"])
                     )
                     if not target_is_superseded or (src_num and not links_back):
                         errors.append(
@@ -712,10 +883,12 @@ def check_pr(
                     }
                 )
 
-    # 5) llmdoc impact & missing code.paths advisory (optional)
+    # 5) llmdoc impact & missing code.paths advisory (optional, fail-closed when enabled)
     llmdoc_dir = root / llmdoc_cfg["dir"]
-    if llmdoc_cfg["enabled"] and llmdoc_dir.is_dir():
-        llmdoc_impact = _llmdoc_impact_report(root, llmdoc_dir, merge_base)
+    if llmdoc_cfg["enabled"]:
+        llmdoc_impact = _llmdoc_impact_report(root, llmdoc_dir, merge_base, strict=True)
+        for item in llmdoc_impact["invalid"]:
+            errors.append(item)
         if unmapped := llmdoc_impact["unmapped"]:
             advisories.append(
                 {
@@ -736,25 +909,44 @@ def check_pr(
                     ),
                 }
             )
-        for doc in sorted(llmdoc_dir.rglob("*.mdx")):
-            meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
-            missing = sorted(
-                p
-                for p in meta["code_paths"]
-                if isinstance(p, str) and not _pattern_exists_in_repo(root, p)
-            )
-            if missing:
-                doc_rel = doc.relative_to(root).as_posix()
-                advisories.append(
-                    {
-                        "code": "llmdoc_missing_code_path",
-                        "path": doc_rel,
-                        "missing_paths": missing,
-                        "message": (
-                            f"`{doc_rel}` 的 `code.paths` 引用了不存在的路径: {', '.join(missing)}"
-                        ),
-                    }
+        if llmdoc_dir.is_dir():
+            for doc in sorted(llmdoc_dir.rglob("*.mdx")):
+                try:
+                    meta = parse_doc_metadata(doc.read_text(encoding="utf-8", errors="ignore"))
+                except ValueError:
+                    continue
+                missing = sorted(
+                    p
+                    for p in meta["code_paths"]
+                    if isinstance(p, str) and not _pattern_exists_in_repo(root, p)
                 )
+                if missing:
+                    doc_rel = doc.relative_to(root).as_posix()
+                    advisories.append(
+                        {
+                            "code": "llmdoc_missing_code_path",
+                            "path": doc_rel,
+                            "missing_paths": missing,
+                            "message": (
+                                f"`{doc_rel}` 的 `code.paths` 引用了不存在的路径: "
+                                f"{', '.join(missing)}"
+                            ),
+                        }
+                    )
+
+    # 6) SpexCode .spec/**/spec.md impact advisory (code: / related:)
+    spec_affected = _spec_impact_report(root, _changed_files(root, merge_base))
+    if spec_affected:
+        advisories.append(
+            {
+                "code": "spec_affected",
+                "affected": spec_affected,
+                "message": (
+                    f"本次改动涉及 {len(spec_affected)} 篇 `.spec` 规格锚点，"
+                    "合入前请核对是否需同步更新"
+                ),
+            }
+        )
 
     return {
         "mode": "check-pr",

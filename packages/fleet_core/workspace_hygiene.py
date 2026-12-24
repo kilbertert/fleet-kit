@@ -22,6 +22,51 @@ PLACEHOLDERS = set(
         "tbd todo wip fixme placeholder pending none null nil n/a na xxx ok pass passed yes no same"
     ).split()
 )
+DEFAULT_TICKET_PATTERNS = (r"\b[A-Z]{2,}[A-Z0-9]*-\d+\b", r"(?<![A-Za-z0-9_/#])#\d+\b")
+_NON_TICKET_PREFIXES = frozenset(
+    {
+        "UTF",
+        "SHA",
+        "MD",
+        "ADR",
+        "RH",
+        "PEP",
+        "RFC",
+        "ISO",
+        "HTTP",
+        "HTTPS",
+        "TLS",
+        "SSL",
+        "AES",
+        "RSA",
+        "ECDSA",
+        "CVE",
+        "CWE",
+        "IEEE",
+        "POSIX",
+        "ANSI",
+        "ASCII",
+        "TCP",
+        "UDP",
+        "IPV",
+        "HTML",
+        "CSS",
+        "JSON",
+        "YAML",
+        "XML",
+        "SQL",
+        "CPU",
+        "GPU",
+        "ARM",
+        "WIN",
+        "MAC",
+        "NODE",
+        "JAVA",
+        "JDK",
+        "JRE",
+        "ES",
+    }
+)
 
 
 def check_forbidden_tracked_paths(repo, paths=(".sdlc-run", ".cache/sdlc")):
@@ -137,8 +182,9 @@ def _lesson_text(path):
 
 def _lesson_entries(text):
     for section in re.split(r"(?m)(?=^#{2,}\s)", text):
-        if re.search(r"(?m)^([ \t]*)- +[\w-]+:.*\n\1  +[\w-]+:", section):
-            yield from re.split(r"(?m)(?=^[ \t]*- +[\w-]+:)", section)
+        if m := re.search(r"(?m)^([ \t]*)- +[\w-]+:.*\n\1  +[\w-]+:", section):
+            indent = re.escape(m.group(1))
+            yield from re.split(rf"(?m)(?=^{indent}- +[\w-]+:)", section)
         else:
             yield section
 
@@ -178,14 +224,44 @@ def placeholder(value):
     return not clean or clean in PLACEHOLDERS or re.search(r"<[^>]+>", value)
 
 
+def _extract_field_values(body, key):
+    header_re = re.compile(rf"(?i)^{re.escape(key)}:[ \t]*(.*)$")
+    values = []
+    lines = body.splitlines()
+    i = 0
+    while i < len(lines):
+        m = header_re.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        parts = [m.group(1).strip()] if m.group(1).strip() else []
+        i += 1
+        while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+            if lines[i].strip():
+                parts.append(lines[i].strip())
+            elif parts:
+                break
+            i += 1
+        values.append(" ".join(parts))
+    return values
+
+
 def _ledger_errors(message, config):
     field = config.get("ticket_field", "Ticket").rstrip(":")
-    patterns = config.get(
-        "ticket_patterns", [r"\b[A-Z]{2,}[A-Z0-9]*-\d+\b", r"(?<![A-Za-z0-9_/#])#\d+\b"]
-    )
+    custom_patterns = "ticket_patterns" in config
+    patterns = config.get("ticket_patterns", list(DEFAULT_TICKET_PATTERNS))
 
     def tickets(text):
-        return {m.group().lower() for pat in patterns for m in re.finditer(pat, text)}
+        found = set()
+        for pat in patterns:
+            for m in re.finditer(pat, text):
+                token = m.group()
+                if not custom_patterns and "-" in token:
+                    prefix = token.split("-", 1)[0]
+                    if prefix.upper() in _NON_TICKET_PREFIXES:
+                        continue
+                found.add(token.lower())
+        return found
 
     ids = tickets(message)
     if (
@@ -195,10 +271,9 @@ def _ledger_errors(message, config):
     ):
         return []
     errors = []
+    body = message.partition("\n")[2]
     for key in dict.fromkeys([field, *config.get("required_fields", [])]):
-        values = re.findall(
-            rf"(?im)^{re.escape(key.rstrip(':'))}:[ \t]*(.*)$", message.partition("\n")[2]
-        )
+        values = _extract_field_values(body, key.rstrip(":"))
         if len(values) != 1 or placeholder(values[0]):
             errors.append(f"missing, duplicate or placeholder ledger field: {key}")
         elif key == field and patterns and not tickets(values[0]):
@@ -211,16 +286,22 @@ def _ledger_errors(message, config):
 def check_commit_ledger_range(repo, base, head, config):
     if config.get("mode", "off") == "off":
         return []
+    if not base:
+        raise ValueError("commit_ledger requires --base or default_branch")
     start, end = commit_range(repo, base, head)
     log = _git(repo, "log", "-z", "--format=%H %P%n%B", f"{start}..{end}", "--")
+    field = config.get("ticket_field", "Ticket").rstrip(":")
     errors = []
     for record in filter(None, log.split("\0")):
         header, _, message = record.partition("\n")
         sha, *parents = header.split()
+        merge_body = message.partition("\n")[2]
+        has_tagged_body = bool(re.search(rf"(?im)^\s*{re.escape(field)}:", merge_body))
         if (
             len(parents) > 1
             and config.get("exempt_merge_commits", True)
             and re.match(r"Merge (?:branch|remote-tracking branch|pull request|tag) ", message)
+            and not has_tagged_body
         ):
             continue
         errors.extend(f"{sha[:10]}: {e}" for e in _ledger_errors(message, config))

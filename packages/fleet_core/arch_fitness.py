@@ -19,9 +19,55 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .ci_gate import visible_files as _files
-from .config import FleetConfigError, glob_to_regexp, load_fleet_config, repo_path
+from .config import FleetConfigError, glob_to_regexp, load_fleet_config, normalize_posix, repo_path
 from .domain_topology import _git
 from .prepare_release import sync
+
+_DOC_REF_EXTS = frozenset(
+    {
+        ".py",
+        ".md",
+        ".mdx",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".sh",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".vue",
+        ".java",
+        ".go",
+        ".rs",
+        ".sql",
+        ".html",
+        ".css",
+        ".txt",
+        ".cfg",
+        ".ini",
+        ".xml",
+        ".lock",
+        ".feature",
+        ".tmpl",
+        ".ps1",
+        ".cmd",
+        ".bat",
+        ".env",
+        ".csv",
+        ".png",
+        ".svg",
+        ".jpg",
+        ".jpeg",
+        ".pdf",
+        ".docx",
+        ".xlsx",
+        ".json5",
+    }
+)
 
 
 def _paths(repo, untracked):
@@ -31,10 +77,13 @@ def _paths(repo, untracked):
 
 def layout(repo, spec):
     errors = []
-    for path in _paths(repo, spec.get("include_untracked", False)):
-        if any(path.startswith(p) for p in spec.get("forbidden_prefixes", [])):
+    forbidden = [normalize_posix(p) for p in spec.get("forbidden_prefixes", [])]
+    directories = {normalize_posix(k): v for k, v in spec.get("directories", {}).items()}
+    for raw_path in _paths(repo, spec.get("include_untracked", False)):
+        path = normalize_posix(raw_path)
+        if any(path.startswith(p) for p in forbidden):
             errors.append(f"forbidden path: {path}")
-        for directory, rule in spec.get("directories", {}).items():
+        for directory, rule in directories.items():
             rel = Path(path)
             if not rel.is_relative_to(directory):
                 continue
@@ -53,14 +102,60 @@ def layout(repo, spec):
     return errors
 
 
-def _modules(repo, roots):
+def _spec_package_roots(spec):
+    roots = set()
+    for rule in (spec or {}).get("rules", []):
+        raw_from = rule.get("from", rule.get("module"))
+        items = raw_from if isinstance(raw_from, list) else ([raw_from] if raw_from else [])
+        for name in (*items, *rule.get("forbid", []), *(rule.get("allow_only_internal") or [])):
+            if isinstance(name, str) and name:
+                roots.add(name.split(".")[0])
+    for facade in (spec or {}).get("facades", []):
+        pkg = facade.get("package")
+        if isinstance(pkg, str) and pkg:
+            roots.add(pkg.split(".")[0])
+    for retired in (spec or {}).get("retired_python_modules", []):
+        if isinstance(retired, str) and retired:
+            roots.add(retired.split(".")[0])
+    return roots
+
+
+def _root_uses_namespace(root, py_files, hint_roots):
+    if (root / "__init__.py").is_file():
+        return True
+    name = root.name
+    if not name.isidentifier() or name in {"src", "lib", "libs", "tests", "scripts"}:
+        return False
+    if name in hint_roots:
+        return True
+    for path in py_files:
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                if any(_under(alias.name, name) for alias in node.names):
+                    return True
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                if _under(node.module, name):
+                    return True
+    return False
+
+
+def _modules(repo, roots, spec=None):
     modules = {}
+    hint_roots = _spec_package_roots(spec)
+    repo = Path(repo).resolve()
     for name in roots:
         root = repo_path(repo, name)
-        base = root.parent if (root / "__init__.py").is_file() else root
-        for path in _files(root):
-            if path.suffix != ".py":
-                continue
+        py_files = [p for p in _files(root) if p.suffix == ".py"]
+        base = (
+            root.parent
+            if root != repo and _root_uses_namespace(root, py_files, hint_roots)
+            else root
+        )
+        for path in py_files:
             module = ".".join(path.relative_to(base).with_suffix("").parts).removesuffix(
                 ".__init__"
             )
@@ -93,9 +188,15 @@ def _under(name, prefix):
 
 def python_imports(repo, spec):
     repo = Path(repo).resolve()
-    modules = _modules(repo, spec.get("src_roots", ["src"]))
+    modules = _modules(repo, spec.get("src_roots", ["src"]), spec)
     packages = {name[: m.start()] for name in modules for m in re.finditer(r"\.", name)}
     internal = {m.split(".")[0] for m in modules}
+    for path in _files(repo):
+        if path.suffix == ".py":
+            top_part = path.relative_to(repo).parts[0]
+            top_name = Path(top_part).stem if len(path.relative_to(repo).parts) == 1 else top_part
+            if top_name.isidentifier():
+                internal.add(top_name)
     graph = {name: set() for name in modules}
     errors = []
     for module, path in modules.items():
@@ -108,11 +209,19 @@ def python_imports(repo, spec):
                 alias and target == module and path.name == "__init__.py"
             ):
                 graph[module].add(target)
+            # Importing a submodule executes every enclosing package initializer (__init__.py).
+            parts = target.split(".")
+            for i in range(1, len(parts)):
+                anc = ".".join(parts[:i])
+                if anc in modules and anc != module and not _under(module, anc):
+                    graph[module].add(anc)
             where = f"{path.relative_to(repo)}:{line}: {module} -> {target}"
             for rule in spec.get("rules", []):
                 if not top and rule.get("scope") == "top_level":
                     continue
-                if not _under(module, rule.get("from", rule.get("module"))):
+                raw_from = rule.get("from", rule.get("module"))
+                sources = raw_from if isinstance(raw_from, list) else [raw_from]
+                if not any(_under(module, src) for src in sources):
                     continue
                 allow = rule.get("allow_only_internal")
                 if any(_under(candidate if alias else base, p) for p in rule.get("forbid", [])) or (
@@ -200,17 +309,27 @@ def docs(repo, spec):
             areas = [areas]
         for folder in areas:
             root = repo_path(repo, folder)
-            areas = {
+            pkg_areas = {
                 root / p.relative_to(root).parts[0]
                 for p in _files(root)
                 if p.suffix == ".py" and p.parent != root
             }
-            for area in sorted(areas):
-                if area not in targets:
+            for area in sorted(pkg_areas):
+                if not any(t == area or t.is_relative_to(area) for t in targets):
                     errors.append(f"{name}: missing package area link {area.name}")
         if refs:
             for ref in re.findall(r"\x60([\w./-]+\.[\w]+)(?::\d+)?\x60", source):
                 p = Path(ref)
+                if "/" not in ref:
+                    if re.fullmatch(r"v?\d+(?:\.\d+)+", ref):
+                        continue
+                    if (
+                        ref not in retired
+                        and p.stem not in retired
+                        and p.name not in known
+                        and p.suffix.lower() not in _DOC_REF_EXTS
+                    ):
+                        continue
                 try:
                     missing = (
                         p.name not in known
@@ -233,17 +352,34 @@ def tombstones(repo, spec):
     retired = spec.get("retired_python_modules", [])
     if retired:
         roots = spec.get("src_roots", ["src"] if (repo / "src").is_dir() else ["."])
-        modules = _modules(repo, roots)
-        for root in roots:
-            for name in retired:
-                if repo_path(repo, root).joinpath(*name.split(".")).exists():
-                    errors.append(f"retired module exists: {name}")
+        modules = _modules(repo, roots, spec)
+        reported_retired = set()
         for module, path in modules.items():
             if any(_under(module, r) for r in retired):
                 errors.append(f"retired module exists: {module}")
+                reported_retired.add(module)
             for line, _, base, alias in _imports(path, module):
                 if any(_under(base, r) or alias and _under(f"{base}.{alias}", r) for r in retired):
                     errors.append(f"{path}:{line}: retired import {base}")
+        for root in roots:
+            root_path = repo_path(repo, root)
+            base = root_path.parent if (root_path / "__init__.py").is_file() else root_path
+            for name in retired:
+                if any(_under(m, name) for m in reported_retired):
+                    continue
+                target_dir = base.joinpath(*name.split("."))
+                target_file = target_dir.with_suffix(".py")
+                if target_dir.exists() or target_file.exists():
+                    errors.append(f"retired module exists: {name}")
+                    reported_retired.add(name)
+        tests_dir = repo / "tests"
+        if tests_dir.is_dir() and "tests" not in roots and "." not in roots:
+            for module, path in _modules(repo, ["tests"], spec).items():
+                for line, _, base, alias in _imports(path, module):
+                    if any(
+                        _under(base, r) or alias and _under(f"{base}.{alias}", r) for r in retired
+                    ):
+                        errors.append(f"{path}:{line}: retired import {base}")
     if project := spec.get("pyproject"):
         data = tomllib.loads(
             repo_path(repo, project.get("path", "pyproject.toml")).read_text(encoding="utf-8")

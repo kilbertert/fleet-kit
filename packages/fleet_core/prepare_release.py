@@ -85,6 +85,18 @@ def _toml_version(text, lock, project):
                 )
             ]
         )
+        if not names and not project:
+            local = [
+                i
+                for i, p in enumerate(packages)
+                if any(
+                    isinstance(p.get("source", {}).get(k), str)
+                    and not p.get("source", {}).get(k).startswith(("http://", "https://", "git+"))
+                    for k in ("editable", "virtual", "directory")
+                )
+            ]
+            if len(local) == 1:
+                names = local
         headers = [i for i, m in enumerate(blocks) if re.fullmatch(r"\[\s*package\s*\]", m[1])]
         if len(names) != 1 or len(headers) != len(packages):
             raise ValueError("cannot identify unique project in uv lock")
@@ -150,11 +162,12 @@ def sync(repo, cfg, version=None):
             p.relative_to(repo).as_posix()
             for p in repo.glob("src/*/__init__.py")
             if not p.is_symlink()
-            and "__version__" in repo_path(repo, p.relative_to(repo)).read_text(encoding="utf-8")
+            and "__version__"
+            in repo_path(repo, p.relative_to(repo)).read_text(encoding="utf-8-sig")
         ]
     authority = repo_path(repo, cfg.get("version_file", "VERSION"))
     raw = authority.read_bytes()
-    old = raw.decode().strip()
+    old = raw.decode("utf-8-sig").strip()
     if not SEMVER.fullmatch(old) or (version is not None and not SEMVER.fullmatch(version)):
         raise ValueError("invalid SemVer")
     target = version or old
@@ -166,7 +179,8 @@ def sync(repo, cfg, version=None):
     ]:
         path = repo_path(repo, name)
         raw = path.read_bytes()
-        text = raw.decode()
+        has_bom = raw.startswith(b"\xef\xbb\xbf")
+        text = raw.decode("utf-8-sig")
         if key == "release_notes":
             if not re.search(rf"(?m)^##[ \t]+\[{re.escape(target)}\](?:\s|$)", text):
                 raise ValueError(f"{name}: missing ## [{target}]")
@@ -178,13 +192,19 @@ def sync(repo, cfg, version=None):
         else:
             if key == "pyproject":
                 project = tomllib.loads(text).get("project", {}).get("name")
+            elif key == "uv_lock" and project is None and (repo / "pyproject.toml").is_file():
+                project = (
+                    tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8-sig"))
+                    .get("project", {})
+                    .get("name")
+                )
             start, end = _toml_version(text, key == "uv_lock", project)
         if text[start:end] != old:
             raise ValueError(f"{name}: expected {old}, got {text[start:end]}")
         updated = text[:start] + target + text[end:]
         if key in ("pyproject", "uv_lock") and target != old:
             _toml_version(updated, key == "uv_lock", project)
-        changes[path] = (raw, updated.encode())
+        changes[path] = (raw, (b"\xef\xbb\xbf" if has_bom else b"") + updated.encode("utf-8"))
     written = []
     try:
         for path, (before, after) in changes.items():

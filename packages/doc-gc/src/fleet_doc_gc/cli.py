@@ -1,6 +1,13 @@
-"""doc-gc 统一命令行入口：check-pr / audit / archive。"""
+"""doc-gc 统一命令行入口：check-pr / audit / impact / archive。"""
 
 from __future__ import annotations
+
+if __name__ == "__main__" and not __package__:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "fleet_doc_gc"
+
 
 import argparse
 import json
@@ -12,9 +19,11 @@ from .archive import apply_archive, plan_archive
 from .lifecycle import (
     audit_repo,
     check_pr,
+    compute_impact,
     git,
     parse_iso_date,
     render_audit_markdown,
+    render_impact_markdown,
     render_pr_markdown,
 )
 
@@ -49,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--today", help="覆盖当前日期 YYYY-MM-DD（仅用于确定性复测）")
     p_audit.add_argument("--format", choices=("json", "markdown"), default="markdown")
 
+    p_impact = sub.add_parser("impact", help="计算代码变更对 llmdoc 与 .spec 的文档影响面")
+    p_impact.add_argument("--base", required=True, help="基线提交或引用，例如 origin/main")
+    p_impact.add_argument("--format", choices=("json", "markdown"), default="json")
+
     p_arch = sub.add_parser("archive", help="一键文档冷归档（默认只读 --dry-run）")
     p_arch.add_argument("--paths-file", help="每行一个相对路径的候选归档清单文件")
     p_arch.add_argument(
@@ -62,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--apply", action="store_true", help="真实写入归档目标并更新当前主仓工作树")
     p_arch.add_argument("--format", choices=("json", "text"), default="text")
 
-    for command in (p_pr, p_audit, p_arch):
+    for command in (p_pr, p_audit, p_impact, p_arch):
         command.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
@@ -92,6 +105,16 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(result, ensure_ascii=False, indent=2)
                 if args.format == "json"
                 else render_audit_markdown(result)
+            )
+            print(output, end="" if output.endswith("\n") else "\n")
+            return 0
+
+        if args.command == "impact":
+            result = compute_impact(root, args.base, config_path=args.config)
+            output = (
+                json.dumps(result, ensure_ascii=False, indent=2)
+                if args.format == "json"
+                else render_impact_markdown(result)
             )
             print(output, end="" if output.endswith("\n") else "\n")
             return 0
@@ -140,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         TypeError,
     ) as exc:
         print(f"doc-gc 执行失败: {exc}", file=sys.stderr)
-        return 2 if args.command in {"check-pr", "audit"} else 1
+        return 2 if args.command in {"check-pr", "audit", "impact"} else 1
 
 
 if __name__ == "__main__":

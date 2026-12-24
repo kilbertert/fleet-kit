@@ -42,6 +42,20 @@ jobs:
         run: spex spec lint
       - name: Check diagrams
         run: |
-          if [ -d .spec ] && find .spec -name diagram.json -type f | grep . >/dev/null; then
-            spex diagram check
+          # The preceding spec lint enforces unique leaf node IDs.
+          if [ -d .spec ]; then
+            find .spec \( -type f -o -type l \) -name diagram.json -exec sh -ec '
+              for diagram do
+                dir=${diagram%/*}
+                if [ -L "$diagram" ]; then
+                  printf "%s: diagram symlinks are not supported\n" "$diagram" >&2
+                  exit 1
+                fi
+                if [ "$dir" = .spec ] || [ ! -f "$dir/spec.md" ]; then
+                  printf "%s: diagram must be beside a root-child or nested spec.md\n" "$diagram" >&2
+                  exit 1
+                fi
+                spex diagram check "${dir##*/}"
+              done
+            ' sh {} +
           fi

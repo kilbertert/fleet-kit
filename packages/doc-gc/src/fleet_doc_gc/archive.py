@@ -346,7 +346,11 @@ def _rebuild_manifest(base_dir: Path, scan_root: Path) -> tuple[int, int]:
         p.relative_to(base_dir).as_posix()
         for p in scan_root.rglob("*")
         if ".git" not in p.relative_to(scan_root).parts
-        if p.is_file() and p.name not in {"MANIFEST.sha256", "ARCHIVE_LIST.json", "README.md"}
+        if p.is_file()
+        and not (
+            len(p.relative_to(base_dir).parts) == 1
+            and p.name in {"MANIFEST.sha256", "ARCHIVE_LIST.json", "README.md"}
+        )
     )
     manifest_lines: list[str] = []
     total_bytes = 0

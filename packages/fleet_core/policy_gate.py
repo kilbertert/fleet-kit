@@ -54,7 +54,12 @@ def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json"
                 raise FleetConfigError(
                     "ADR check is enabled but neither --base nor --all was provided"
                 )
-            if run_adr_check(repo, None if all else base, all=all):
+            if run_adr_check(
+                repo,
+                None if all else base,
+                all=all,
+                require_decision_skeleton=bool(policy.get("adr_require_decision_skeleton", False)),
+            ):
                 return 1
         if "domain_topology" in cfg:
             print(domain_topology.check_topology_self(cfg["domain_topology"], repo))

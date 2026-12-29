@@ -18,6 +18,7 @@ from importlib.util import resolve_name
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from . import revision
 from .ci_gate import visible_files as _files
 from .config import FleetConfigError, glob_to_regexp, load_fleet_config, normalize_posix, repo_path
 from .domain_topology import _git
@@ -143,18 +144,26 @@ def _root_uses_namespace(root, py_files, hint_roots):
     return False
 
 
-def _modules(repo, roots, spec=None):
+def _modules(repo, roots, spec=None, *, projected=False, baseline=None):
     modules = {}
     hint_roots = _spec_package_roots(spec)
     repo = Path(repo).resolve()
     for name in roots:
         root = repo_path(repo, name)
-        py_files = [p for p in _files(root) if p.suffix == ".py"]
-        base = (
-            root.parent
-            if root != repo and _root_uses_namespace(root, py_files, hint_roots)
-            else root
+        py_files = (
+            list(root.rglob("*.py"))
+            if projected
+            else [p for p in _files(root) if p.suffix == ".py"]
         )
+        if projected and not py_files:
+            raise FleetConfigError(f"empty Python source root: {name}")
+        prefixed = root != repo and _root_uses_namespace(root, py_files, hint_roots)
+        if baseline is not None and root != repo:
+            old_root = repo_path(baseline, name)
+            old_files = list(old_root.rglob("*.py"))
+            if old_files and prefixed != _root_uses_namespace(old_root, old_files, hint_roots):
+                raise FleetConfigError(f"source root namespace changed: {name}")
+        base = root.parent if prefixed else root
         for path in py_files:
             module = ".".join(path.relative_to(base).with_suffix("").parts).removesuffix(
                 ".__init__"
@@ -186,12 +195,16 @@ def _under(name, prefix):
     return name == prefix or name.startswith(prefix + ".")
 
 
-def python_imports(repo, spec):
+def _facts(repo, spec, *, projected, baseline=None, check_declarations=False):
     repo = Path(repo).resolve()
-    modules = _modules(repo, spec.get("src_roots", ["src"]), spec)
+    modules = _modules(
+        repo, spec.get("src_roots", ["src"]), spec, projected=projected, baseline=baseline
+    )
+    if check_declarations:
+        _check_declared_modules(modules, spec)
     packages = {name[: m.start()] for name in modules for m in re.finditer(r"\.", name)}
     internal = {m.split(".")[0] for m in modules}
-    for path in _files(repo):
+    for path in repo.rglob("*.py") if projected else _files(repo):
         if path.suffix == ".py":
             top_part = path.relative_to(repo).parts[0]
             top_name = Path(top_part).stem if len(path.relative_to(repo).parts) == 1 else top_part
@@ -229,7 +242,7 @@ def python_imports(repo, spec):
                     and target.split(".")[0] in internal
                     and not any(_under(target, p) for p in allow)
                 ):
-                    errors.append(f"forbidden import: {where}")
+                    errors.append((("forbidden", module, target), f"forbidden import: {where}"))
             for facade in spec.get("facades", []):
                 if not top and facade.get("scope") == "top_level":
                     continue
@@ -238,7 +251,87 @@ def python_imports(repo, spec):
                     p if _under(p, pkg) else f"{pkg}.{p}" for p in facade["public_entrypoints"]
                 }
                 if not _under(module, pkg) and _under(target, pkg) and target not in public:
-                    errors.append(f"private facade import: {where}")
+                    errors.append((("private", module, target), f"private facade import: {where}"))
+    return graph, errors
+
+
+def _cycle_edges(graph):
+    # An edge u -> v participates in a cycle iff v can reach u. Include self loops.
+    reverse = {node: set() for node in graph}
+    for src, targets in graph.items():
+        for dst in targets:
+            reverse[dst].add(src)
+    for src, targets in graph.items():
+        todo, seen = [src], set()
+        while todo:
+            node = todo.pop()
+            if node not in seen:
+                seen.add(node)
+                todo.extend(reverse[node] - seen)
+        for dst in targets & seen:
+            yield src, dst
+
+
+def _regressions(current, prior):
+    graph, issues = current
+    old_graph, old_issues = prior
+    new_edges = set(_cycle_edges(graph)) - set(_cycle_edges(old_graph))
+    existing = {key for key, _ in old_issues}
+    return [error for key, error in issues if key not in existing] + [
+        f"new import cycle edge: {src} -> {dst}" for src, dst in sorted(new_edges)
+    ]
+
+
+def _check_module_paths(modules):
+    # A filename containing a dot does not create a package. A sibling
+    # module also shadows a namespace directory at the same import prefix.
+    for name, path in modules.items():
+        parts = tuple(name.split("."))
+        target = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        if target.parts[-len(parts) :] != parts:
+            raise FleetConfigError(f"ambiguous module path: {name}")
+        for i in range(1, len(parts)):
+            parent = modules.get(".".join(parts[:i]))
+            if parent is not None and parent.name != "__init__.py":
+                raise FleetConfigError(f"module shadows namespace: {name}")
+
+
+def _check_declared_modules(modules, spec):
+    """Reject a stale architecture map even when no imports currently cross it."""
+    _check_module_paths(modules)
+    for rule in spec["rules"]:
+        origin = rule.get("from", rule.get("module"))
+        for src in origin if isinstance(origin, list) else [origin]:
+            if not any(_under(name, src) for name in modules):
+                raise FleetConfigError(f"unmatched dependency source: {src}")
+    for facade in spec["facades"]:
+        package = facade["package"]
+        for entry in facade["public_entrypoints"]:
+            name = entry if _under(entry, package) else f"{package}.{entry}"
+            if name not in modules:
+                raise FleetConfigError(f"missing public entry point: {name}")
+
+
+def python_imports(repo, spec, *, projected=False, baseline=None, check_declarations=False):
+    ref = spec.get("debt_baseline")
+    if ref and baseline is None:
+        with revision.sources(
+            repo, revision.inventory(repo, revision.commit(repo, ref))
+        ) as original:
+            return python_imports(
+                repo,
+                spec,
+                projected=projected,
+                baseline=original,
+                check_declarations=check_declarations,
+            )
+    current = _facts(
+        repo, spec, projected=projected, baseline=baseline, check_declarations=check_declarations
+    )
+    if ref:
+        return _regressions(current, _facts(baseline, spec, projected=True))
+    graph, issues = current
+    errors = [error for _, error in issues]
     if spec.get("acyclic", True):
         try:
             TopologicalSorter(graph).prepare()

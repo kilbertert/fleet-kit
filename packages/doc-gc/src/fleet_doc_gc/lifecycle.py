@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -31,8 +32,10 @@ DRAFT_TITLE_RE = re.compile(
     re.I,
 )
 DATED_FILENAME_RE = re.compile(r"(?:^|[-_])(20\d{2}-\d{2}-\d{2})(?:[-_.]|$)")
+MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  (.+)$")
+ARCHIVE_META_FILES = frozenset({"MANIFEST.sha256", "ARCHIVE_LIST.json", "README.md"})
 
-TOMBSTONE_STATUSES = frozenset({"superseded", "deprecated", "withdrawn", "retired"})
+TOMBSTONE_STATUSES = frozenset({"superseded", "deprecated", "withdrawn", "retired", "rejected"})
 VALID_FRONTMATTER_STATUSES = frozenset(
     {
         "active",
@@ -44,6 +47,7 @@ VALID_FRONTMATTER_STATUSES = frozenset(
         "deprecated",
         "withdrawn",
         "retired",
+        "rejected",
     }
 )
 
@@ -119,8 +123,12 @@ def _normalize_adr_number(value: Any) -> str | None:
 
 def _classify_inline_status(raw: str) -> str:
     lower = raw.strip().lower()
+    if lower.startswith(("draft", "proposed", "草稿", "提案")):
+        return "draft"
     if lower.startswith(("accepted", "active", "已采纳", "已接受", "采纳", "生效")):
         return "active"
+    if lower.startswith(("rejected", "已否决", "否决")):
+        return "rejected"
     if any(
         k in lower
         for k in (
@@ -308,6 +316,303 @@ def _file_last_commit_date(root: Path, rel_path: str) -> date | None:
 def _is_in_archive(rel: str, policy: dict[str, Any]) -> bool:
     in_repo_dir = policy["archive"]["in_repo_dir"].rstrip("/")
     return bool(in_repo_dir) and (rel == in_repo_dir or rel.startswith(in_repo_dir + "/"))
+
+
+def _parse_archive_manifest(
+    raw: str, manifest_rel: str
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    entries: dict[str, str] = {}
+    errors: list[dict[str, Any]] = []
+    for idx, raw_line in enumerate(raw.lstrip("\ufeff").splitlines(), 1):
+        line = raw_line.strip("\r")
+        if not line:
+            continue
+        m = MANIFEST_LINE_RE.match(line)
+        if not m:
+            errors.append(
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": (
+                        f"`{manifest_rel}` 第 {idx} 行格式非法（需为 `<sha256>  <rel_path>`）"
+                    ),
+                }
+            )
+            continue
+        digest, rel = m.group(1), m.group(2)
+        p = Path(rel)
+        if (
+            p.is_absolute()
+            or ".." in p.parts
+            or ".git" in p.parts
+            or rel in ARCHIVE_META_FILES
+            or "\\" in rel
+        ):
+            errors.append(
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": f"`{manifest_rel}` 第 {idx} 行路径非法: `{rel}`",
+                }
+            )
+            continue
+        if rel in entries:
+            errors.append(
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": f"`{manifest_rel}` 存在重复条目: `{rel}`",
+                }
+            )
+            continue
+        entries[rel] = digest
+    return entries, errors
+
+
+def _validate_in_repo_dir(raw_dir: Any) -> tuple[str | None, dict[str, Any] | None]:
+    if not isinstance(raw_dir, str) or not raw_dir.strip():
+        return None, None
+    trimmed = raw_dir.rstrip("/")
+    if (
+        raw_dir != raw_dir.strip()
+        or trimmed.startswith("/")
+        or "\\" in trimmed
+        or "//" in trimmed
+        or not trimmed
+    ):
+        return None, {
+            "code": "archive_manifest_invalid",
+            "path": str(raw_dir),
+            "message": f"归档目录配置 `in_repo_dir` 非法: `{raw_dir}`",
+        }
+    parts = trimmed.split("/")
+    if any(part in ("", ".", "..", ".git") for part in parts):
+        return None, {
+            "code": "archive_manifest_invalid",
+            "path": trimmed,
+            "message": f"归档目录配置 `in_repo_dir` 包含非法路径段: `{raw_dir}`",
+        }
+    return trimmed, None
+
+
+def verify_archive_seals(
+    root: Path, policy: dict[str, Any], *, base_ref: str | None = None
+) -> list[dict[str, Any]]:
+    """Verify in-repo archive MANIFEST.sha256 integrity and append-only seal invariants."""
+    arch_cfg = policy.get("archive", {})
+    if arch_cfg.get("mode") != "in-repo":
+        return []
+    in_repo_dir, dir_err = _validate_in_repo_dir(arch_cfg.get("in_repo_dir", ""))
+    if dir_err is not None:
+        return [dir_err]
+    if not in_repo_dir:
+        return []
+
+    manifest_rel = f"{in_repo_dir}/MANIFEST.sha256"
+    base_commit: str | None = None
+    baseline_raw: str | None = None
+    if base_ref is not None:
+        resolved_base = try_git(
+            root, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"
+        )
+        base_commit = resolved_base.strip() if resolved_base else None
+        if not base_commit:
+            return [
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": f"无法解析归档基线引用 `{base_ref}`，拒绝跳过只增不改封印校验",
+                }
+            ]
+        ls_entry = try_git(root, "ls-tree", "-z", base_commit, "--", manifest_rel)
+        if ls_entry is None:
+            return [
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": f"无法读取基线 `{base_commit[:8]}` 的归档目录树",
+                }
+            ]
+        if ls_entry:
+            baseline_raw = try_git(root, "show", f"{base_commit}:{manifest_rel}")
+            if baseline_raw is None:
+                return [
+                    {
+                        "code": "archive_manifest_invalid",
+                        "path": manifest_rel,
+                        "message": f"无法读取基线 `{base_commit[:8]}` 中的 `{manifest_rel}`",
+                    }
+                ]
+
+    root_resolved = root.resolve()
+    walk = root
+    for part in in_repo_dir.split("/"):
+        walk = walk / part
+        if walk.is_symlink():
+            return [
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": in_repo_dir,
+                    "message": f"归档路径 `{in_repo_dir}` 包含符号链接分量 `{part}`",
+                }
+            ]
+    archive_root = walk
+    if archive_root.exists() and not archive_root.is_dir():
+        return [
+            {
+                "code": "archive_manifest_invalid",
+                "path": in_repo_dir,
+                "message": f"归档路径 `{in_repo_dir}` 不是目录",
+            }
+        ]
+    if archive_root.exists() and not archive_root.resolve().is_relative_to(root_resolved):
+        return [
+            {
+                "code": "archive_manifest_invalid",
+                "path": in_repo_dir,
+                "message": f"归档目录 `{in_repo_dir}` 越界离开仓库根目录",
+            }
+        ]
+
+    errors: list[dict[str, Any]] = []
+    payload_files: dict[str, Path] = {}
+    if archive_root.is_dir():
+        arch_resolved = archive_root.resolve()
+        for entry in sorted(archive_root.rglob("*")):
+            rel_parts = entry.relative_to(archive_root).parts
+            if ".git" in rel_parts:
+                continue
+            full_rel = f"{in_repo_dir}/{'/'.join(rel_parts)}"
+            if entry.is_symlink():
+                errors.append(
+                    {
+                        "code": "archive_manifest_invalid",
+                        "path": full_rel,
+                        "message": f"归档目录内禁止存在符号链接: `{full_rel}`",
+                    }
+                )
+                continue
+            if entry.is_dir():
+                continue
+            if not entry.is_file():
+                errors.append(
+                    {
+                        "code": "archive_manifest_invalid",
+                        "path": full_rel,
+                        "message": f"归档目录内禁止存在特殊文件: `{full_rel}`",
+                    }
+                )
+                continue
+            if entry.name in ARCHIVE_META_FILES and len(rel_parts) == 1:
+                continue
+            if not entry.resolve().is_relative_to(arch_resolved):
+                errors.append(
+                    {
+                        "code": "archive_manifest_invalid",
+                        "path": full_rel,
+                        "message": f"归档文件越界: `{full_rel}`",
+                    }
+                )
+                continue
+            payload_files["/".join(rel_parts)] = entry
+
+    manifest_path = archive_root / "MANIFEST.sha256"
+    if manifest_path.is_symlink():
+        return errors + [
+            {
+                "code": "archive_manifest_invalid",
+                "path": manifest_rel,
+                "message": f"归档封印清单 `{manifest_rel}` 不得为符号链接",
+            }
+        ]
+
+    if not manifest_path.is_file():
+        if payload_files:
+            errors.append(
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": f"归档目录 `{in_repo_dir}` 存在已归档文件但缺失 `{manifest_rel}`",
+                }
+            )
+        if baseline_raw is not None and base_commit is not None:
+            errors.append(
+                {
+                    "code": "archive_seal_regression",
+                    "path": manifest_rel,
+                    "message": (
+                        f"既有归档封印清单 `{manifest_rel}` 相对基线 `{base_commit[:8]}` "
+                        "被删除（归档封印只增不改）"
+                    ),
+                }
+            )
+        return errors
+
+    current_entries, parse_errors = _parse_archive_manifest(
+        manifest_path.read_text(encoding="utf-8", errors="replace"), manifest_rel
+    )
+    errors.extend(parse_errors)
+
+    for rel, path in sorted(payload_files.items()):
+        recorded = current_entries.get(rel)
+        full_rel = f"{in_repo_dir}/{rel}"
+        if recorded is None:
+            errors.append(
+                {
+                    "code": "unsealed_archived_file",
+                    "path": full_rel,
+                    "message": f"归档文件 `{full_rel}` 未记录在 `{manifest_rel}` 中",
+                }
+            )
+            continue
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != recorded:
+            errors.append(
+                {
+                    "code": "archived_file_tampered",
+                    "path": full_rel,
+                    "message": f"已封存归档文件 `{full_rel}` 哈希不匹配（归档内容严禁修改）",
+                }
+            )
+
+    for rel in sorted(current_entries):
+        if rel not in payload_files:
+            errors.append(
+                {
+                    "code": "missing_archived_file",
+                    "path": f"{in_repo_dir}/{rel}",
+                    "message": f"`{manifest_rel}` 封印条目 `{in_repo_dir}/{rel}` 在磁盘上缺失",
+                }
+            )
+
+    if baseline_raw is not None and base_commit is not None:
+        base_entries, base_parse_errors = _parse_archive_manifest(baseline_raw, manifest_rel)
+        if base_parse_errors:
+            errors.append(
+                {
+                    "code": "archive_manifest_invalid",
+                    "path": manifest_rel,
+                    "message": (
+                        f"基线 `{base_commit[:8]}` 中的 `{manifest_rel}` 格式损坏，"
+                        "无法校验只增不改封印"
+                    ),
+                }
+            )
+        else:
+            for rel, base_sha in sorted(base_entries.items()):
+                if current_entries.get(rel) != base_sha:
+                    errors.append(
+                        {
+                            "code": "archive_seal_regression",
+                            "path": f"{in_repo_dir}/{rel}",
+                            "message": (
+                                f"历史归档封印 `{in_repo_dir}/{rel}` 相对基线 `{base_commit[:8]}` "
+                                "被修改或删除（归档封印必须严格 append-only）"
+                            ),
+                        }
+                    )
+
+    return errors
 
 
 def find_broken_adr_links(
@@ -948,6 +1253,9 @@ def check_pr(
             }
         )
 
+    # 7) In-repo archive MANIFEST.sha256 integrity & append-only seal check
+    errors.extend(verify_archive_seals(root, policy, base_ref=merge_base))
+
     return {
         "mode": "check-pr",
         "base_sha": merge_base,
@@ -1122,6 +1430,7 @@ def audit_repo(
                 )
 
     broken_adr_links = find_broken_adr_links(root, tracked, policy)
+    archive_seal_errors = verify_archive_seals(root, policy)
 
     bloat_reasons: list[str] = []
     if adr_cfg["enabled"] and len(tombstone_adrs_ready) >= int(thresholds["bloat_tombstone_adrs"]):
@@ -1164,6 +1473,7 @@ def audit_repo(
         or stale_dated_docs
         or broken_adr_links
         or unindexed_active_adrs
+        or archive_seal_errors
     )
 
     return {
@@ -1189,6 +1499,7 @@ def audit_repo(
             "stale_dated_docs": len(stale_dated_docs),
             "broken_adr_links": len(broken_adr_links),
             "unindexed_active_adrs": len(unindexed_active_adrs),
+            "archive_seal_errors": len(archive_seal_errors),
         },
         "needs_compaction": bool(bloat_reasons),
         "has_actionable_findings": has_actionable_findings,
@@ -1201,6 +1512,7 @@ def audit_repo(
         "stale_dated_docs": stale_dated_docs,
         "broken_adr_links": broken_adr_links,
         "unindexed_active_adrs": unindexed_active_adrs,
+        "archive_seal_errors": archive_seal_errors,
         "archive_candidates": archive_candidates,
     }
 
@@ -1261,6 +1573,8 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
         )
     if mods["dated_docs"]:
         lines.append(f"| 超期带日期文档 | {c['stale_dated_docs']} |")
+    if c.get("archive_seal_errors"):
+        lines.append(f"| 归档封印异常 | {c['archive_seal_errors']} |")
 
     if data["bloat_reasons"]:
         lines.extend(["", "### 触发压实阈值的原因"])
@@ -1327,6 +1641,11 @@ def render_audit_markdown(data: dict[str, Any]) -> str:
         lines.extend(["", "### 未收录至 ADR 索引的现行 ADR"])
         for p in data["unindexed_active_adrs"]:
             lines.append(f"- `{p}`")
+
+    if data.get("archive_seal_errors"):
+        lines.extend(["", "### 归档封印异常（`MANIFEST.sha256`）"])
+        for item in data["archive_seal_errors"]:
+            lines.append(f"- `{item['code']}` — {item['message']}")
 
     if data["archive_candidates"]:
         lines.extend(

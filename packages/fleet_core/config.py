@@ -2,8 +2,10 @@
 
 import ast
 import json
+import keyword
 import math
 import re
+import unicodedata
 from collections.abc import Iterable
 from importlib.util import resolve_name
 from pathlib import Path, PureWindowsPath
@@ -147,6 +149,7 @@ def _validate_optional(config, policy):
         _string(config["default_branch"], "default_branch")
     _strings(policy.get("forbidden_tracked_paths", []), "forbidden_tracked_paths")
     _boolean(policy, "lessons_check")
+    _boolean(policy, "adr_require_decision_skeleton")
     if policy.get("workspace_skills") not in ("auto", "required"):
         _boolean(policy, "workspace_skills")
     ledger = _object(policy.get("commit_ledger", {}), "commit_ledger")
@@ -208,6 +211,13 @@ def _validate_optional(config, policy):
             _strings(_object(rule, key).get(field, []), field)
     imports = arch.get("python_imports", {})
     _boolean(imports, "acyclic")
+    if "debt_baseline" in imports and (
+        not imports.get("acyclic", True)
+        or not config.get("default_branch")
+        or imports["debt_baseline"] != "refs/remotes/origin/" + config["default_branch"]
+    ):
+        raise FleetConfigError("debt_baseline must be the configured protected remote default")
+
     for group in ("rules", "facades"):
         entries = imports.get(group, [])
         if not isinstance(entries, list):
@@ -267,7 +277,7 @@ def load_fleet_config(
     """Return the validated JSON object unchanged, or {} for an absent optional file."""
     path = repo_root / config_rel
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=_invalid_constant)
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         if required:
             raise FleetConfigError(f"config file not found: {config_rel}") from exc
@@ -275,7 +285,25 @@ def load_fleet_config(
     except (OSError, ValueError) as exc:
         raise FleetConfigError(f"cannot read {config_rel}: {exc}") from exc
 
-    config = _object(raw, config_rel)
+    return parse_fleet_config(text, source=config_rel)
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise FleetConfigError("duplicate configuration key")
+        result[key] = value
+    return result
+
+
+def parse_fleet_config(text: str, *, source: str = ".fleet-kit.json") -> dict[str, Any]:
+    """Validate the same bytes locally and in read-only remote inventory."""
+    try:
+        raw = json.loads(text, parse_constant=_invalid_constant, object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError) as exc:
+        raise FleetConfigError(f"cannot read {source}: {exc}") from exc
+    config = _object(raw, source)
     if config.get("schema") != "fleet.config/v1":
         raise FleetConfigError('schema must be "fleet.config/v1"')
     for field in ("fleet_kit_ref", "consensus_compatibility"):
@@ -292,6 +320,61 @@ def load_fleet_config(
     if "ci_gate" in config:
         _validate_ci(config["ci_gate"])
     return config
+
+
+PROFILES = ("five-strict", "five-ratchet")
+
+
+def _module_names(imports):
+    for rule in imports["rules"]:
+        if ("from" in rule) == ("module" in rule):
+            raise FleetConfigError("use exactly one module source field")
+        origin = rule.get("from", rule.get("module"))
+        yield from origin if isinstance(origin, list) else [origin]
+        yield from rule.get("allow_only_internal", ())
+        yield from rule.get("forbid", ())
+    for facade in imports["facades"]:
+        yield facade["package"]
+        yield from facade["public_entrypoints"]
+
+
+def _require_import_policy(imports, profile):
+    if not imports.get("src_roots") or imports.get("acyclic") is not True:
+        raise FleetConfigError("explicit Python roots and cycle checks are required")
+    if ("debt_baseline" in imports) != (profile == "five-ratchet"):
+        raise FleetConfigError("debt policy disagrees with selected profile")
+    rules = imports.get("rules", [])
+    facades = imports.get("facades", [])
+    if not rules or not facades or any(r.get("scope", "all") != "all" for r in rules + facades):
+        raise FleetConfigError("all-scope import rules and public interfaces are required")
+    if any(not r.get("forbid") and "allow_only_internal" not in r for r in rules):
+        raise FleetConfigError("empty dependency restriction")
+    # The parser normalizes identifiers, whereas the graph keys are literal.
+    for name in _module_names(imports):
+        if not unicodedata.is_normalized("NFKC", name) or any(
+            not part.isidentifier() or keyword.iskeyword(part) for part in name.split(".")
+        ):
+            raise FleetConfigError("invalid dotted module name")
+
+
+def require_profile(config: dict[str, Any], *, target: str, profile: str) -> None:
+    """Check a parsed declaration against a profile chosen outside the proposed tree."""
+    if profile not in PROFILES or not target or config.get("default_branch") != target:
+        raise FleetConfigError("unknown profile or wrong target")
+    topo = config.get("domain_topology", {})
+    domains = topo.get("domains", {})
+    roles = sorted(d["role"] for d in domains.values())
+    if roles != ["kernel", "platform", "stream", "stream", "verifier"]:
+        raise FleetConfigError("expected five domains: kernel, two streams, platform and verifier")
+    for role in ("kernel", "verifier"):
+        actual = [key for key, domain in domains.items() if domain["role"] == role]
+        if topo.get(role + "_domains") != actual:
+            raise FleetConfigError(f"explicit {role} membership disagrees with domain roles")
+    if not topo.get("require_full_coverage") or not topo.get("serial_paths"):
+        raise FleetConfigError("full ownership and serial paths are required")
+    if any(not domain.get("verify") for domain in domains.values()):
+        raise FleetConfigError("every domain needs a verification command")
+    _require_import_policy(config.get("architecture", {}).get("python_imports", {}), profile)
 
 
 def scan_python_forbidden_imports(

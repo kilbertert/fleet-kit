@@ -4,7 +4,7 @@
 
 ## 从配置到判定
 
-`packages/fleet_core/` 是统一的 Python 3.11+ 标准库内核。入口 `policy_gate.py` 通过 `config.py` 读取配置，调用 `adr_check.py` 校验决策记录，按需检查拓扑、CI 契约并运行项目自定义命令。自定义命令以调用者权限执行，只有可信配置才能进入该环节。
+`packages/fleet_core/` 是统一的 Python 3.11+ 标准库内核。入口 `policy_gate.py` 通过 `config.py` 读取配置，调用 `adr_check.py` 校验决策记录（`--base` 模式下默认强制已采纳 ADR 具备 Context/Decision/Alternatives/Consequences 四节，可通过 `policy_gate.adr_require_decision_skeleton: false` 显式关闭，但仍保留 Alternatives 要求），按需检查拓扑、CI 契约并运行项目自定义命令。自定义命令以调用者权限执行，只有可信配置才能进入该环节。
 
 `domain_topology.py` 把路径映射到所有者；`domain_hook.py` 把有限的拓扑上下文交给 SessionStart。提示不是授权：在并行工作树中仍需按[派单协议](DOMAIN-DISPATCH.md)执行写集检查。`ci_gate.py` 则从变更基线决定测试档位、分配分片并汇总报告。路径归属是写权限，不是测试依赖图。
 

@@ -58,7 +58,7 @@ def run_policy_gate(repo=None, base=None, *, all=False, config=".fleet-kit.json"
                 repo,
                 None if all else base,
                 all=all,
-                require_decision_skeleton=bool(policy.get("adr_require_decision_skeleton", False)),
+                require_decision_skeleton=bool(policy.get("adr_require_decision_skeleton", True)),
             ):
                 return 1
         if "domain_topology" in cfg:

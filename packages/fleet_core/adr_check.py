@@ -25,7 +25,10 @@ NAME = re.compile(r"([0-9]{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 ALT = r"alternatives\b|备选方案|替代方案|被否"
 HEADING = re.compile(rf"^(##+) *(?:{ALT})", re.I | re.ASCII)
 INLINE = re.compile(rf"^(?:[-*+]\s+|\*\*|__)?\s*(?:{ALT}|rejected\b)", re.I | re.ASCII)
-EMPTY = re.compile(r"(?:tbd|todo|n/?a|none|无|待定|-+|\.+)[.。!！]*", re.I)
+EMPTY = re.compile(
+    r"(?:(?:tbd|todo|n/?a|none|无|待定)[.。!！]*|-+[.。!！]*|\.+(?:[。!！][.。!！]*)?)",
+    re.I,
+)
 STRUCTURE_SHAPED = re.compile(
     r"^(?:\.github/workflows|\.sandcastle)/|(?:^|/)(?:"
     r"ci/|(?:\.gitlab-ci\.yml|Jenkinsfile|Dockerfile|pom\.xml|go\.mod|pnpm-workspace\.yaml)$|"
@@ -51,8 +54,8 @@ PROPOSAL_HEADING = re.compile(
     re.I,
 )
 CONTEXT_H2 = re.compile(
-    r"^##\s+(?:context|problem|background|motivation|背景|问题|动机|起因)\b"
-    r"|^##\s+(?:背景|问题|动机|起因)",
+    r"^##\s+(?:context|problem|background|motivation)\b"
+    r"|^##\s+(?:上下文|背景|问题|动机|起因)",
     re.I,
 )
 DECISION_H2 = re.compile(

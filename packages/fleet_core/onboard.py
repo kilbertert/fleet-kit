@@ -440,7 +440,7 @@ def _plan(repo, profile, branch, sidecars, detected):
     topology = _topology()
     domain_topology.check_topology_self(topology, repo)
     ci, files = _ci(repo, detected["stacks"])
-    policy = {"adr_check": False}
+    policy = {"adr_check": False, "adr_require_decision_skeleton": True}
     cfg = dict(
         schema="fleet.config/v1",
         fleet_kit_ref="v1",
